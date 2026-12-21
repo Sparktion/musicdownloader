@@ -10,6 +10,7 @@ enum Keys {
     static let audioQuality = "audioQuality"
     static let filenameTemplate = "filenameTemplate"
     static let cookiesBrowser = "cookiesBrowser"
+    static let settingsTab = "settingsTab"
 
     static let embedMetadata = "opt.embedMetadata"
     static let embedThumbnail = "opt.embedThumbnail"

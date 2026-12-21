@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 enum Tool: String, CaseIterable, Identifiable {
@@ -50,8 +51,7 @@ enum Tool: String, CaseIterable, Identifiable {
 /// spotDL through pipx (which itself comes from Homebrew).
 @MainActor
 final class Dependencies: ObservableObject {
-    static let homebrewInstallCommand =
-        "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+    static let homebrewInstallCommand = "/bin/bash -c \"$(curl -fsSL \(homebrewInstallURL))\""
 
     @Published private(set) var brewPath: String?
     @Published private(set) var paths: [Tool: String] = [:]
@@ -63,8 +63,16 @@ final class Dependencies: ObservableObject {
     @Published private(set) var activity: String?
     @Published private(set) var hasRefreshed = false
     @Published var log: [String] = []
+    /// True while Homebrew's installer runs in Terminal and the app waits for it.
+    @Published private(set) var waitingForHomebrew = false
 
-    private var isRefreshing = false
+    private var refreshTask: Task<Void, Never>?
+    /// Developer aid for checking the UI: MUSICDOWNLOADER_SIMULATE=fresh-mac pretends nothing is
+    /// installed (as on a new Mac); =updates pretends every tool has an update. Nothing is changed.
+    private static let simulate = ProcessInfo.processInfo.environment["MUSICDOWNLOADER_SIMULATE"] ?? ""
+    private var backgroundCheck: Task<Void, Never>?
+    private var didBackgroundCheck = false
+    private var homebrewWatcher: Task<Void, Never>?
 
     var isBusy: Bool { activity != nil }
     var requiredReady: Bool { Tool.allCases.filter(\.isRequired).allSatisfy { paths[$0] != nil } }
@@ -110,11 +118,24 @@ final class Dependencies: ObservableObject {
     }
 
     func refresh() async {
-        // Several views ask for a refresh when they appear; one at a time is enough.
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+        // Several views ask for a refresh when they appear. Run one at a time, and let a
+        // second caller wait for the running one so it never sees a half-filled list.
+        if let running = refreshTask { return await running.value }
+        let task = Task { await performRefresh() }
+        refreshTask = task
+        await task.value
+        refreshTask = nil
+    }
+
+    private func performRefresh() async {
         brewPath = Self.locate("brew")
+        if Self.simulate.contains("fresh-mac") {
+            brewPath = nil
+            paths = [:]
+            versions = [:]
+            hasRefreshed = true
+            return
+        }
         for tool in Tool.allCases {
             if let path = Self.locate(tool) {
                 paths[tool] = path
@@ -130,7 +151,10 @@ final class Dependencies: ObservableObject {
     }
 
     func install(_ tools: [Tool]) async {
+        await backgroundCheck?.value
         guard !tools.isEmpty, !isBusy else { return }
+        // Everything installs through Homebrew, so get Homebrew first; installing carries on after.
+        guard brewPath != nil else { return installHomebrew() }
         activity = "Installing \(tools.map(\.name).joined(separator: ", "))…"
         let brewTools = tools.filter { !$0.usesPipx }
         if !brewTools.isEmpty {
@@ -147,6 +171,7 @@ final class Dependencies: ObservableObject {
     /// plus a fresh copy of its own yt-dlp, missing tools get installed, and a yt-dlp installed
     /// some other way uses its own `-U` updater.
     func update(_ tools: [Tool]) async {
+        await backgroundCheck?.value
         guard !tools.isEmpty, !isBusy else { return }
         activity = "Updating…"
         let missingTools = tools.filter { paths[$0] == nil }
@@ -155,8 +180,12 @@ final class Dependencies: ObservableObject {
         let otherTools = tools.filter { paths[$0] != nil && !isBrewManaged($0) && !isPipxManaged($0) }
 
         if !brewTools.isEmpty {
+            // `brew update` also updates Homebrew itself.
             await brew(["update"])
-            await brew(["upgrade"] + brewTools.map(\.package))
+            var formulae = brewTools.map(\.package)
+            // pipx (which installs spotDL) comes from Homebrew too; keep it current alongside spotDL.
+            if tools.contains(.spotdl), Self.locate("pipx") != nil { formulae.append("pipx") }
+            await brew(["upgrade"] + formulae)
         }
         let missingBrew = missingTools.filter { !$0.usesPipx }
         if !missingBrew.isEmpty {
@@ -185,13 +214,34 @@ final class Dependencies: ObservableObject {
         await update(Tool.allCases)
     }
 
+    /// Checks every tool for updates without blocking anything: runs once per launch.
+    /// Install and Update wait for it, since Homebrew allows one command at a time.
+    func checkForUpdatesInBackground() {
+        guard !didBackgroundCheck, !isBusy else { return }
+        didBackgroundCheck = true
+        backgroundCheck = Task {
+            await performUpdateCheck(fetch: true, quiet: true)
+            backgroundCheck = nil
+        }
+    }
+
     /// Asks Homebrew (and PyPI, for spotDL) which tools have newer versions.
     func checkForUpdates(fetch: Bool = true) async {
-        guard let brewPath, !isBusy else { return }
+        await backgroundCheck?.value
+        guard !isBusy else { return }
         activity = "Checking for updates…"
-        if fetch { await brew(["update"]) }
-        let (_, json) = await ProcessRunner.output(brewPath, ["outdated", "--formula", "--json=v2"], includeStderr: false)
+        await performUpdateCheck(fetch: fetch, quiet: false)
+        activity = nil
+    }
+
+    private func performUpdateCheck(fetch: Bool, quiet: Bool) async {
         var found: [Tool: String] = [:]
+        var json = ""
+        if let brewPath {
+            // `brew update` refreshes the list of versions and updates Homebrew itself.
+            if fetch { await brew(["update"], quiet: quiet) }
+            json = await ProcessRunner.output(brewPath, ["outdated", "--formula", "--json=v2"], includeStderr: false).1
+        }
         if let data = json.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let formulae = root["formulae"] as? [[String: Any]] {
@@ -206,12 +256,78 @@ final class Dependencies: ObservableObject {
                 found[tool] = latest
             }
         }
+        if Self.simulate.contains("updates") {
+            for tool in Tool.allCases where paths[tool] != nil { found[tool] = "(simulated)" }
+        }
         updates = found
         lastChecked = Date()
-        append(found.isEmpty
-               ? "Everything is up to date."
-               : "Updates available: " + found.map { "\($0.key.name) \($0.value)" }.sorted().joined(separator: ", "))
-        activity = nil
+        if !quiet || !found.isEmpty {
+            append(found.isEmpty
+                   ? "Everything is up to date."
+                   : "Updates available: " + found.map { "\($0.key.name) \($0.value)" }.sorted().joined(separator: ", "))
+        }
+    }
+
+    // MARK: - Homebrew
+
+    static let homebrewInstallURL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+
+    /// Opens Terminal and runs Homebrew's official installer there: it asks for the Mac's
+    /// password, which only the user can type. It also installs Apple's Command Line Tools,
+    /// which a new Mac doesn't have. The app notices when Homebrew appears and carries on
+    /// installing the missing tools.
+    func installHomebrew() {
+        guard brewPath == nil, !Self.simulate.contains("fresh-mac") else { return }
+        let script = AppDefaults.supportFolder.appendingPathComponent("Install Homebrew.command")
+        let contents = """
+        #!/bin/bash
+        clear
+        echo "Music Downloader: installing Homebrew with its official installer."
+        echo "When asked, type your Mac password (nothing shows while you type) and press Return."
+        echo "When it says \"Press RETURN\", press Return to continue."
+        echo
+        /bin/bash -c "$(curl -fsSL \(Self.homebrewInstallURL))"
+        echo
+        echo "Finished. You can close this window and go back to Music Downloader."
+
+        """
+        do {
+            try contents.write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        } catch {
+            append("Couldn't prepare the Homebrew installer: \(error.localizedDescription)")
+            return
+        }
+        let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        append("Opened Terminal to install Homebrew. Waiting for it to finish…")
+        watchForHomebrew()
+    }
+
+    /// Checks every few seconds (for up to an hour) until Homebrew is installed,
+    /// then installs whatever tools are missing.
+    private func watchForHomebrew() {
+        homebrewWatcher?.cancel()
+        waitingForHomebrew = true
+        homebrewWatcher = Task {
+            defer { waitingForHomebrew = false }
+            for _ in 0..<1200 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { return }
+                if Self.locate("brew") != nil {
+                    append("Homebrew is installed.")
+                    await refresh()
+                    waitingForHomebrew = false
+                    await install(missing)
+                    return
+                }
+            }
+        }
+    }
+
+    func stopWaitingForHomebrew() {
+        homebrewWatcher?.cancel()
+        waitingForHomebrew = false
     }
 
     // MARK: - pipx (spotDL)
@@ -246,7 +362,7 @@ final class Dependencies: ObservableObject {
 
     nonisolated static func latestPyPIVersion(_ package: String) async -> String? {
         guard let url = URL(string: "https://pypi.org/pypi/\(package)/json"),
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let info = root["info"] as? [String: Any] else { return nil }
         return info["version"] as? String
@@ -265,12 +381,16 @@ final class Dependencies: ObservableObject {
 
     // MARK: - Running commands
 
-    private func brew(_ arguments: [String]) async {
+    private func brew(_ arguments: [String], quiet: Bool = false) async {
         guard let brewPath else {
             append("Homebrew isn't installed.")
             return
         }
-        await run(brewPath, arguments)
+        if quiet {
+            _ = await ProcessRunner.output(brewPath, arguments)
+        } else {
+            await run(brewPath, arguments)
+        }
     }
 
     private func run(_ executable: String, _ arguments: [String]) async {

@@ -83,7 +83,11 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 600, minHeight: 620)
-        .task { await deps.refresh() }
+        .task {
+            await deps.refresh()
+            // Once per launch, quietly look for newer yt-dlp, ffmpeg, deno, spotDL and Homebrew.
+            deps.checkForUpdatesInBackground()
+        }
         .onAppear { (Theme(rawValue: theme) ?? .system).apply() }
         .onChange(of: theme) { _, value in (Theme(rawValue: value) ?? .system).apply() }
     }

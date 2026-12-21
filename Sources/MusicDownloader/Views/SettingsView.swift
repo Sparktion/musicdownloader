@@ -1,14 +1,23 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @EnvironmentObject private var deps: Dependencies
+    @AppStorage(Keys.settingsTab) private var tab = "general"
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag("general")
             DependencySettings()
-                .tabItem { Label("Dependencies", systemImage: "shippingbox") }
+                .tabItem {
+                    Label(deps.updates.isEmpty ? "Dependencies" : "Updates Available",
+                          systemImage: deps.updates.isEmpty ? "shippingbox" : "exclamationmark.triangle")
+                }
+                .tag("dependencies")
             AdvancedSettings()
                 .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+                .tag("advanced")
         }
         .frame(width: 560)
         .padding(20)
@@ -65,7 +74,7 @@ struct DependencySettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .disabled(deps.brewPath == nil || deps.isBusy)
+            .disabled(deps.isBusy || deps.waitingForHomebrew)
 
             LogView(lines: deps.log.isEmpty ? ["Install and update output appears here."] : deps.log, height: 150)
 

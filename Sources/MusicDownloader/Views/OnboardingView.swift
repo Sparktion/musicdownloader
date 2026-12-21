@@ -55,7 +55,7 @@ struct OnboardingView: View {
                 .foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Welcome to Music Downloader").font(.title2.bold())
-                Text("Music Downloader uses yt-dlp to fetch audio and ffmpeg to convert it. Let's make sure both are installed. spotDL is optional and adds Spotify links.")
+                Text("Music Downloader uses yt-dlp to fetch audio and ffmpeg to convert it. Let's make sure both are installed. spotDL is optional and adds Spotify links. Everything is installed and kept up to date with Homebrew.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -68,8 +68,10 @@ struct OnboardingView: View {
                 .disabled(deps.isBusy)
             Spacer()
             if deps.hasRefreshed && !deps.missing.isEmpty {
-                Button("Install Missing") { Task { await deps.install(deps.missing) } }
-                    .disabled(deps.brewPath == nil || deps.isBusy)
+                Button(deps.brewPath == nil ? "Install Homebrew and Tools" : "Install Missing") {
+                    Task { await deps.install(deps.missing) }
+                }
+                .disabled(deps.isBusy || deps.waitingForHomebrew)
             }
             Button("Continue") { onboardingDone = true }
                 .keyboardShortcut(.defaultAction)

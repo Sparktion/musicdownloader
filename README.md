@@ -1,95 +1,90 @@
-# Music Downloader
+<p align="center">
+  <img src="Resources/AppIcon.png" width="128" alt="">
+</p>
 
-A small native macOS app for downloading **audio only** with [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-and [ffmpeg](https://ffmpeg.org), plus Spotify links through [spotDL](https://github.com/spotDL/spotify-downloader).
-Paste a link, pick a format, press Download.
+<h1 align="center">Music Downloader</h1>
+
+<p align="center">
+  A small Mac app that saves the audio from a link.<br>
+  Paste a link, pick a format, press Download.
+</p>
+
+<p align="center">
+  <img src="docs/images/main-window.jpg" width="560" alt="The Music Downloader window: a link field, format and quality menus, and option switches">
+</p>
 
 ## Features
 
-- **Onboarding** checks for Homebrew, yt-dlp, ffmpeg, deno and spotDL, and installs any that are missing with one click.
-- **Spotify**: paste a Spotify track, album, playlist or artist link (or a `spotify:` URI) like any other link. See [Spotify](#spotify).
-- **Formats**: MP3, M4A, Opus, FLAC, WAV, or the original stream without re-encoding. Bitrate choice for lossy formats.
-- **Option toggles** (each one remembered between launches):
+- **Works with links from YouTube, YouTube Music, SoundCloud, Bandcamp, Spotify** and
+  [about 1,800 other sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
+- **Whole playlists and albums**, saved in their own folder with track numbers.
+- **MP3, M4A, Opus, FLAC or WAV**, with your choice of quality.
+- **Tags and cover art** added for you, with the cover cropped square.
+- **Simple setup**: the app installs everything it needs on first launch and checks for updates each time it opens.
+- **Light and dark mode**, and a queue for several links at once.
 
-  | Toggle | yt-dlp flag |
-  | --- | --- |
-  | Extract audio (always on) | `-x` |
-  | Embed metadata | `--embed-metadata` |
-  | Embed thumbnail | `--embed-thumbnail --convert-thumbnails jpg` |
-  | Square album art | crops the cover to 1:1 with ffmpeg |
-  | Split "Artist - Title" | `--parse-metadata "title:%(artist)s - %(title)s"` |
-  | Download whole playlist | `--yes-playlist` for a video inside a playlist, and fills album and track number from the playlist. Playlist tracks always go to `<playlist name>/01 - Artist - Title.mp3` |
-  | Embed chapters | `--embed-chapters` |
-  | Split by chapters | `--split-chapters` |
-  | Cut non-music parts | `--sponsorblock-remove music_offtopic` |
-  | Skip already downloaded | `--download-archive` |
+## Install
 
-- **Queue**: paste several links at once. Each one shows its progress, speed and time left, with Cancel, Retry, Show in Finder and a log. A link that's already in the queue isn't added twice.
-- **Safe quitting**: quitting or closing the window while downloads run asks first; closing the window keeps them going in the background.
-- **Settings** (⌘,):
-  - **General**: save folder, and a System, Light or Dark theme.
-  - **Dependencies**: installed versions, Check for Updates, Update All or one tool at a time (`brew upgrade` for the Homebrew tools; `pipx upgrade spotdl` plus a fresh copy of spotDL's own yt-dlp), and Run Setup Again.
-  - **Advanced**: file name template, cookies from your browser for age-restricted audio, reset options, clear download history.
+1. Download `Music-Downloader-<version>.zip` from the [latest release](https://github.com/Sparktion/musicdownloader/releases/latest) and open it.
+2. Drag **Music Downloader** into your **Applications** folder.
+3. Open it. The first time, macOS says it can't check the app for malicious software, because the app
+   isn't notarized by Apple. Click **Done**, then open **System Settings → Privacy & Security**,
+   scroll down and click **Open Anyway** next to Music Downloader. You only do this once.
 
-## Requirements
+Needs macOS 14 Sonoma or later, on an Apple silicon or Intel Mac.
 
-- macOS 14 or later.
-- [Homebrew](https://brew.sh). The app installs yt-dlp, ffmpeg and deno through it, and pipx for spotDL (`pipx install spotdl`). spotDL is optional and only needed for Spotify links.
-- To build: Swift 5.9 or later. The Command Line Tools are enough (`xcode-select --install`); full Xcode is not needed.
+## First launch
 
-## Build and install
+The setup screen checks for the tools the app uses and installs whatever is missing:
 
-```bash
-gh repo clone Sparktion/musicdownloader
-cd musicdownloader
-scripts/build-app.sh --install
-```
+| Tool | What it does |
+| --- | --- |
+| [Homebrew](https://brew.sh) | Installs the tools below and keeps them up to date |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Gets the audio from a link |
+| [FFmpeg](https://ffmpeg.org) | Converts the audio and adds tags and cover art |
+| [deno](https://deno.com) | Recommended: yt-dlp needs it for YouTube |
+| [spotDL](https://github.com/spotDL/spotify-downloader) | Optional: handles Spotify links |
 
-This builds `dist/Music Downloader.app` and copies it to `~/Applications`. Leave off `--install` to only build.
-For a quick run during development, use `swift run`.
+On a new Mac, click **Install Homebrew and Tools**. Terminal opens and runs Homebrew's official
+installer: type your Mac password when it asks (nothing shows as you type), and press Return when it
+asks you to. This can take 10 to 15 minutes the first time. When it's done, the app installs the rest
+by itself.
 
-The app is signed ad hoc, so it only runs on the Mac that built it. If macOS blocks the app on first launch, right-click it, choose **Open**, then click **Open** again.
+If Homebrew is already on your Mac, the app uses it, and setup only takes a minute or two.
 
-## Project layout
+## Using it
 
-```
-Sources/MusicDownloader/
-  MusicDownloaderApp.swift   App, windows, theme
-  AppSettings.swift          Settings keys, defaults, formats, option list
-  Dependencies.swift         Finding, installing and updating the tools (Homebrew, pipx)
-  Downloader.swift           yt-dlp and spotDL arguments, the download queue, progress parsing
-  ProcessRunner.swift        Runs command-line tools and streams their output
-  Views/                     Onboarding, main window, Settings, shared rows
-Resources/                   Info.plist, app icon
-scripts/build-app.sh         Builds and packages the .app
-scripts/make-icon.swift      Draws the icon again (swift scripts/make-icon.swift)
-```
+1. Copy a link to a song, video, playlist or album.
+2. Click **Paste** (or paste into the field) and press **Download**.
+3. When it's done, click **Show in Finder**.
 
-## Supported sites
+Music saves to `Music/musicdownloader` in your home folder. Change it under **Settings → General**
+(⌘,). Each option has a short explanation: hold the pointer over it.
 
-Anything yt-dlp supports: YouTube, YouTube Music, SoundCloud, Bandcamp and
-[about 1,800 others](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
-Playlists, albums and sets from these work too.
+For every option, Spotify details and fixes for common problems, see the [user guide](docs/GUIDE.md).
 
-Apple Music, Tidal and Deezer don't work: their music is DRM-protected and yt-dlp refuses it on purpose.
-Some SoundCloud tracks, usually label uploads, are also DRM-protected. In a playlist those tracks are
-skipped and the rest still download; the app marks the playlist with an orange warning that says how
-many tracks failed.
+## Updates
 
-## Spotify
+Each time the app opens, it checks for new versions of its tools in the background. When there are
+updates, an orange ⚠︎ icon appears next to the Download button. Click it, then click **Update All**.
 
-Spotify's own audio is DRM-protected, so Spotify links go to [spotDL](https://github.com/spotDL/spotify-downloader)
-instead of yt-dlp. spotDL reads the track list and tags (title, artists, album, track number, year,
-cover) from Spotify without needing your account, then downloads the matching song from YouTube Music.
+To update the app itself, download the newest release and replace the old copy in Applications.
 
-- Track links save as `Artist - Title.mp3`; album, playlist and artist links save to
-  `<name>/01 - Artist - Title.mp3`.
-- Format, quality, Embed thumbnail (the Spotify album cover), Cut non-music parts and Skip already
-  downloaded apply. Tags are always written. The other toggles and the file name template are yt-dlp only.
-- Rarely, YouTube Music has no match, or a different version of the song. Tracks without a match are
-  listed in the job's warning; everything else in the playlist still downloads.
-- Private playlists can't be read.
+## Build from source
 
-## Note
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-Download only content you have the right to download.
+## License
+
+Music Downloader is released into the public domain under [the Unlicense](LICENSE).
+
+It doesn't include the tools it uses: it installs them through Homebrew, and each has its own license.
+
+| Tool | License |
+| --- | --- |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | [Unlicense](https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE) |
+| [FFmpeg](https://ffmpeg.org) | [Depends on the build](https://www.ffmpeg.org/legal.html) |
+| [deno](https://github.com/denoland/deno) | [MIT](https://github.com/denoland/deno/blob/main/LICENSE.md) |
+| [spotDL](https://github.com/spotDL/spotify-downloader) | [MIT](https://github.com/spotDL/spotify-downloader/blob/master/LICENSE) |
+| [pipx](https://github.com/pypa/pipx) | [MIT](https://github.com/pypa/pipx/blob/main/LICENSE) |
+| [Homebrew](https://github.com/Homebrew/brew) | [BSD-2-Clause](https://github.com/Homebrew/brew/blob/main/LICENSE.txt) |

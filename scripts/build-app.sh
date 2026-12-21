@@ -1,32 +1,45 @@
 #!/bin/bash
-# Builds dist/Music Downloader.app from source.
-# Usage: scripts/build-app.sh [--install]   (--install copies it to ~/Applications)
+# Builds dist/Music Downloader.app from source, for Apple Silicon and Intel Macs (macOS 14+).
+# Usage: scripts/build-app.sh [--install] [--zip]
+#   --install  copies the app to ~/Applications
+#   --zip      also makes dist/Music-Downloader-<version>.zip for a GitHub release
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 APP_NAME="Music Downloader"
 APP="dist/$APP_NAME.app"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+ARCHS=(--arch arm64 --arch x86_64)
 
-echo "Building release…"
-swift build -c release
-BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "Building $APP_NAME $VERSION (arm64 + x86_64)…"
+swift build -c release "${ARCHS[@]}"
+BIN_DIR="$(swift build -c release "${ARCHS[@]}" --show-bin-path)"
 
 echo "Assembling $APP…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/MusicDownloader" "$APP/Contents/MacOS/MusicDownloader"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-if [ -f Resources/AppIcon.icns ]; then
-  cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-fi
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-# Ad-hoc signature so macOS will run it locally.
+# Ad-hoc signature: required to run on Apple Silicon. Not notarized (that needs a paid
+# Apple Developer account), so macOS asks users to allow it once; see the README.
 codesign --force --deep --sign - "$APP" >/dev/null
 echo "Built $APP"
 
-if [ "${1:-}" = "--install" ]; then
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/$APP_NAME.app"
-  cp -R "$APP" "$HOME/Applications/"
-  echo "Installed to ~/Applications/$APP_NAME.app"
-fi
+for arg in "$@"; do
+  case "$arg" in
+    --install)
+      mkdir -p "$HOME/Applications"
+      rm -rf "$HOME/Applications/$APP_NAME.app"
+      cp -R "$APP" "$HOME/Applications/"
+      echo "Installed to ~/Applications/$APP_NAME.app"
+      ;;
+    --zip)
+      ZIP="dist/Music-Downloader-$VERSION.zip"
+      rm -f "$ZIP"
+      ditto -c -k --keepParent "$APP" "$ZIP"
+      echo "Zipped $ZIP"
+      ;;
+  esac
+done

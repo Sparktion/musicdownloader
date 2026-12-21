@@ -40,7 +40,7 @@ struct ToolRow: View {
                 EmptyView()
             } else if deps.paths[tool] == nil {
                 Button("Install") { Task { await deps.install([tool]) } }
-                    .disabled(deps.brewPath == nil || deps.isBusy)
+                    .disabled(deps.isBusy || deps.waitingForHomebrew)
             } else if deps.updates[tool] != nil {
                 Button("Update") { Task { await deps.update([tool]) } }
                     .disabled(deps.isBusy)
@@ -75,8 +75,22 @@ struct HomebrewRow: View {
                 if let path = deps.brewPath {
                     Text("Found at \(path). Used to install and update the tools below.")
                         .font(.caption).foregroundStyle(.secondary)
+                } else if deps.waitingForHomebrew {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Installing in Terminal. Follow the steps there; Music Downloader carries on by itself when it's done.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Cancel") { deps.stopWaitingForHomebrew() }
+                        .controlSize(.small)
                 } else {
-                    Text("Homebrew installs and updates the tools. Paste this into Terminal, follow the prompts, then click Re-check.")
+                    Text("Homebrew installs and updates the tools. Install Homebrew opens Terminal and runs Homebrew's official installer, which asks for your Mac password.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Install Homebrew") { deps.installHomebrew() }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.vertical, 2)
+                    Text("Or paste this into Terminal yourself:")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Text(Dependencies.homebrewInstallCommand)

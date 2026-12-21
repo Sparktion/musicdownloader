@@ -44,6 +44,9 @@ struct DownloadView: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(urlText.trimmingCharacters(in: .whitespaces).isEmpty || !deps.requiredReady)
+            if !deps.updates.isEmpty {
+                UpdatesBadge()
+            }
         }
         .controlSize(.large)
     }
@@ -70,6 +73,28 @@ struct DownloadView: View {
             notice = skipped.isEmpty ? nil : "Skipped " + skipped.joined(separator: " and ") + "."
             urlText = ""
         }
+    }
+}
+
+/// Small warning shown when the launch-time check found newer versions of the tools.
+/// Clicking it opens Settings on the Dependencies tab.
+struct UpdatesBadge: View {
+    @EnvironmentObject private var deps: Dependencies
+    @AppStorage(Keys.settingsTab) private var settingsTab = "general"
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button {
+            settingsTab = "dependencies"
+            openSettings()
+        } label: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        }
+        .buttonStyle(.borderless)
+        .help("Updates available: " + deps.updates.keys.map(\.name).sorted().joined(separator: ", ")
+              + ". Click to open Settings → Dependencies.")
+        .accessibilityLabel("Updates available")
     }
 }
 
@@ -254,7 +279,7 @@ struct JobRow: View {
                         if deps.paths[.spotdl] != nil { queue.retry(job) }
                     }
                 }
-                .disabled(deps.isBusy || deps.brewPath == nil)
+                .disabled(deps.isBusy || deps.waitingForHomebrew)
                 if let activity = deps.activity {
                     ProgressView().controlSize(.small).help(activity)
                 }

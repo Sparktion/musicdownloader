@@ -55,7 +55,7 @@ struct OnboardingView: View {
                 .foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Welcome to Music Downloader").font(.title2.bold())
-                Text("Music Downloader uses yt-dlp to fetch audio and ffmpeg to convert it. Let's make sure both are installed.")
+                Text("Music Downloader uses yt-dlp to fetch audio and ffmpeg to convert it. Let's make sure both are installed. spotDL is optional and adds Spotify links.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -67,7 +67,7 @@ struct OnboardingView: View {
             Button("Re-check") { Task { await deps.refresh() } }
                 .disabled(deps.isBusy)
             Spacer()
-            if !deps.missing.isEmpty {
+            if deps.hasRefreshed && !deps.missing.isEmpty {
                 Button("Install Missing") { Task { await deps.install(deps.missing) } }
                     .disabled(deps.brewPath == nil || deps.isBusy)
             }

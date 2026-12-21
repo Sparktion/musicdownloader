@@ -25,7 +25,10 @@ enum Keys {
 enum AppDefaults {
     static let defaultFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Music/musicdownloader").path
-    static let filenameTemplate = "%(artist,uploader)s - %(title)s.%(ext)s"
+    /// Fields are capped in bytes (".80B") so long titles stay under macOS's 255-byte file name limit.
+    static let filenameTemplate = "%(artist,uploader).80B - %(title).140B.%(ext)s"
+    /// The default before byte caps were added; replaced on launch if it was saved unchanged.
+    private static let oldFilenameTemplate = "%(artist,uploader)s - %(title)s.%(ext)s"
 
     static let options: [String: Bool] = [
         Keys.embedMetadata: true,
@@ -48,6 +51,9 @@ enum AppDefaults {
         values[Keys.filenameTemplate] = filenameTemplate
         values[Keys.cookiesBrowser] = CookieBrowser.none.rawValue
         UserDefaults.standard.register(defaults: values)
+        if UserDefaults.standard.string(forKey: Keys.filenameTemplate) == oldFilenameTemplate {
+            UserDefaults.standard.removeObject(forKey: Keys.filenameTemplate)
+        }
     }
 
     static func resetDownloadOptions() {
@@ -64,6 +70,13 @@ enum AppDefaults {
     }
 
     static var archiveFile: URL { supportFolder.appendingPathComponent("archive.txt") }
+    /// spotDL keeps its own list of downloaded Spotify tracks.
+    static var spotifyArchiveFile: URL { supportFolder.appendingPathComponent("spotify-archive.txt") }
+
+    static func clearDownloadHistory() {
+        try? FileManager.default.removeItem(at: archiveFile)
+        try? FileManager.default.removeItem(at: spotifyArchiveFile)
+    }
 
     private static let cropScript = """
     #!/bin/sh
@@ -168,14 +181,14 @@ struct DownloadOption: Identifiable {
         DownloadOption(key: Keys.embedMetadata, title: "Embed metadata",
                        help: "--embed-metadata: write title, artist, album and date tags into the file."),
         DownloadOption(key: Keys.embedThumbnail, title: "Embed thumbnail",
-                       help: "--embed-thumbnail: use the video thumbnail as cover art."),
+                       help: "--embed-thumbnail: use the video thumbnail as cover art. Spotify links get the album cover."),
         DownloadOption(key: Keys.squareArt, title: "Square album art",
                        help: "Crop the thumbnail to a square so it looks like album art.",
                        requires: Keys.embedThumbnail),
         DownloadOption(key: Keys.parseArtistTitle, title: "Split \"Artist - Title\"",
                        help: "--parse-metadata: when a video is titled \"Artist - Song\", tag artist and title separately."),
         DownloadOption(key: Keys.playlist, title: "Download whole playlist",
-                       help: "--yes-playlist: download every track of a playlist link into its own folder. Off downloads only the one track."),
+                       help: "--yes-playlist: download every track of a playlist link into its own folder. Off downloads just the one video when a link points at a video inside a playlist. Links to a whole playlist, and Spotify albums and playlists, always download every track."),
         DownloadOption(key: Keys.embedChapters, title: "Embed chapters",
                        help: "--embed-chapters: keep chapter markers in the file."),
         DownloadOption(key: Keys.splitChapters, title: "Split by chapters",

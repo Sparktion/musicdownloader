@@ -30,7 +30,7 @@ struct DownloadView: View {
     private var urlBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "link").foregroundStyle(.secondary)
-            TextField("Paste a link (YouTube, SoundCloud, Bandcamp…)", text: $urlText)
+            TextField("Paste a link (YouTube, SoundCloud, Spotify, Bandcamp…)", text: $urlText)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(start)
             Button("Paste") {
@@ -60,11 +60,14 @@ struct DownloadView: View {
     }
 
     private func start() {
-        let added = queue.add(urlText)
-        if added == 0 {
-            notice = "That doesn't look like a link."
+        let result = queue.add(urlText)
+        if result.added == 0 {
+            notice = result.duplicates > 0 ? "That link is already in the list." : "That doesn't look like a link."
         } else {
-            notice = nil
+            var skipped: [String] = []
+            if result.duplicates > 0 { skipped.append("\(result.duplicates) already in the list") }
+            if !result.invalid.isEmpty { skipped.append("\(result.invalid.count) that didn't look like links") }
+            notice = skipped.isEmpty ? nil : "Skipped " + skipped.joined(separator: " and ") + "."
             urlText = ""
         }
     }
@@ -182,6 +185,7 @@ struct JobsList: View {
 
 struct JobRow: View {
     @EnvironmentObject private var queue: DownloadQueue
+    @EnvironmentObject private var deps: Dependencies
     @ObservedObject var job: DownloadJob
     @ViewState private var showLog = false
 
@@ -240,10 +244,21 @@ struct JobRow: View {
 
     @ViewBuilder private var buttons: some View {
         HStack(spacing: 6) {
-            if job.status == .finished || job.isPartial, let file = job.files.last {
+            if job.status == .finished || job.isPartial || job.status == .cancelled, let file = job.files.last {
                 Button("Show in Finder") { FileHelpers.reveal(file) }
             }
-            if case .failed = job.status {
+            if job.isFailed && job.isSpotify && deps.paths[.spotdl] == nil {
+                Button("Install spotDL") {
+                    Task {
+                        await deps.install([.spotdl])
+                        if deps.paths[.spotdl] != nil { queue.retry(job) }
+                    }
+                }
+                .disabled(deps.isBusy || deps.brewPath == nil)
+                if let activity = deps.activity {
+                    ProgressView().controlSize(.small).help(activity)
+                }
+            } else if job.isFailed {
                 Button("Retry") { queue.retry(job) }
             }
             if job.isPartial {

@@ -67,7 +67,7 @@ struct DependencySettings: View {
             }
             .disabled(deps.brewPath == nil || deps.isBusy)
 
-            LogView(lines: deps.log.isEmpty ? ["Homebrew output appears here."] : deps.log, height: 150)
+            LogView(lines: deps.log.isEmpty ? ["Install and update output appears here."] : deps.log, height: 150)
 
             HStack {
                 Button("Re-check") { Task { await deps.refresh() } }
@@ -92,7 +92,7 @@ struct AdvancedSettings: View {
                 TextField("File name", text: $template)
                     .font(.body.monospaced())
                 HStack {
-                    Text("yt-dlp output template. Extension is added by the format.")
+                    Text("yt-dlp output template. Spotify links are named \"Artist - Title\".")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Reset") { template = AppDefaults.filenameTemplate }
@@ -129,7 +129,7 @@ struct AdvancedSettings: View {
         .frame(height: 470)
         .confirmationDialog("Clear download history?", isPresented: $confirmClearArchive) {
             Button("Clear History", role: .destructive) {
-                try? FileManager.default.removeItem(at: AppDefaults.archiveFile)
+                AppDefaults.clearDownloadHistory()
                 archiveMessage = "History cleared"
             }
         } message: {

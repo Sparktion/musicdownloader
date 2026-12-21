@@ -1,6 +1,8 @@
 import Foundation
 
 /// Builds the yt-dlp command line from the saved settings.
+/// yt-dlp runs inside the save folder and is given `-P .`: it expands `$VARS` and `~` in
+/// paths it is given, so a folder with `$` in its name would otherwise go to the wrong place.
 enum DownloadArguments {
     static let progressTag = "[MD]"
     static let postprocessTag = "[MDPP]"
@@ -10,7 +12,6 @@ enum DownloadArguments {
     static func build(url: String, ffmpegPath: String, tempFolder: String, defaults d: UserDefaults = .standard) -> [String] {
         let format = AudioFormat(rawValue: d.string(forKey: Keys.audioFormat) ?? "") ?? .mp3
         let quality = d.string(forKey: Keys.audioQuality) ?? AudioQuality.best.rawValue
-        let folder = d.string(forKey: Keys.saveFolder) ?? AppDefaults.defaultFolder
         var template = (d.string(forKey: Keys.filenameTemplate) ?? "").trimmingCharacters(in: .whitespaces)
         if template.isEmpty { template = AppDefaults.filenameTemplate }
         let cookies = CookieBrowser(rawValue: d.string(forKey: Keys.cookiesBrowser) ?? "") ?? .none
@@ -20,7 +21,7 @@ enum DownloadArguments {
             "-x",
             "--audio-format", format.rawValue,
             "--ffmpeg-location", ffmpegPath,
-            "-P", folder,
+            "-P", ".",
             // Work files go here; only finished files are moved into the save folder.
             "-P", "temp:\(tempFolder)",
             "-o", template,
@@ -50,13 +51,15 @@ enum DownloadArguments {
         if on(Keys.parseArtistTitle) {
             args += ["--parse-metadata", "title:%(artist)s - %(title)s"]
         }
+        // Tracks from a playlist go in a folder named after it, numbered in playlist order.
+        // A single video has no playlist_title, so "." keeps it in the save folder itself.
+        // (The folder can't come from a field value: yt-dlp replaces "/" inside fields.)
+        // Always set, because a link that is only a playlist downloads every track even
+        // with --no-playlist; those tracks should still get their own folder.
+        args += ["-o", "%(playlist_title|.).120B/%(playlist_index&{:02d} - |)s\(template)"]
         if on(Keys.playlist) {
-            // Tracks from a playlist go in a folder named after it, numbered in playlist order.
-            // A single video has no playlist_title, so "." keeps it in the save folder itself.
-            // (The folder can't come from a field value: yt-dlp replaces "/" inside fields.)
             args += [
                 "--yes-playlist",
-                "-o", "%(playlist_title|.)s/%(playlist_index&{:02d} - |)s\(template)",
                 // Fill album and track number from the playlist when the site doesn't provide them,
                 // so music players keep the playlist together and in order.
                 "--parse-metadata", "%(album,playlist_title|)s:%(album)s",
@@ -69,7 +72,7 @@ enum DownloadArguments {
             args.append("--embed-chapters")
         }
         if on(Keys.splitChapters) {
-            args += ["--split-chapters", "-o", "chapter:%(title)s/%(section_number)02d - %(section_title)s.%(ext)s"]
+            args += ["--split-chapters", "-o", "chapter:%(title).120B/%(section_number)02d - %(section_title).120B.%(ext)s"]
         }
         if on(Keys.sponsorBlock) {
             args += ["--sponsorblock-remove", "music_offtopic"]
@@ -85,6 +88,87 @@ enum DownloadArguments {
     }
 }
 
+/// Spotify links go to spotDL: it reads the track list and tags from Spotify (no account
+/// needed) and downloads the matching audio from YouTube Music.
+enum SpotifyLink {
+    static func isSpotify(_ url: String) -> Bool {
+        guard let host = URL(string: url)?.host?.lowercased() else { return false }
+        return host == "spotify.com" || host.hasSuffix(".spotify.com")
+    }
+
+    /// `spotify:track:ID` (or the older `spotify:user:NAME:playlist:ID`) → an open.spotify.com link.
+    static func fromURI(_ uri: String) -> String? {
+        let parts = uri.split(separator: ":").map(String.init)
+        guard parts.count >= 3, let id = parts.last, let kind = parts.dropLast().last,
+              ["track", "album", "playlist", "artist"].contains(kind.lowercased()), !id.isEmpty else { return nil }
+        return "https://open.spotify.com/\(kind.lowercased())/\(id)"
+    }
+
+    /// Drops locale folders and tracking parameters:
+    /// open.spotify.com/intl-de/track/ID?si=… → open.spotify.com/track/ID
+    static func clean(_ url: String) -> String {
+        guard var parts = URLComponents(string: url) else { return url }
+        let segments = parts.path.split(separator: "/").filter { !$0.lowercased().hasPrefix("intl-") }
+        parts.path = "/" + segments.joined(separator: "/")
+        parts.query = nil
+        parts.fragment = nil
+        return parts.string ?? url
+    }
+
+    /// "track", "album", "playlist" or "artist".
+    static func kind(_ url: String) -> String {
+        URL(string: url)?.pathComponents.dropFirst().first?.lowercased() ?? ""
+    }
+}
+
+/// Builds the spotDL command line from the saved settings.
+enum SpotifyArguments {
+    /// spotDL wraps its output to the terminal width; a wide "terminal" keeps each message on one line.
+    static let environment = ["COLUMNS": "1000"]
+
+    static func build(url: String, ffmpegPath: String, outputFolder: String, defaults d: UserDefaults = .standard) -> [String] {
+        let format = AudioFormat(rawValue: d.string(forKey: Keys.audioFormat) ?? "") ?? .mp3
+        let quality = AudioQuality(rawValue: d.string(forKey: Keys.audioQuality) ?? "") ?? .best
+        func on(_ key: String) -> Bool { d.bool(forKey: key) }
+
+        let name = "{artist} - {title}.{output-ext}"
+        // Lists go in their own folder, numbered in order, like yt-dlp playlists.
+        // spotDL only fills {list-position} for playlists; albums use the track number.
+        let template = switch SpotifyLink.kind(url) {
+        case "playlist": "{list-name}/{list-position} - \(name)"
+        case "album": "{list-name}/{track-number} - \(name)"
+        case "artist": "{album-artist}/{album}/{track-number} - \(name)"
+        default: name
+        }
+        var args: [String] = [
+            "download", url,
+            // spotDL has no "keep the original" format; Opus without re-encoding is the closest.
+            "--format", format == .best ? "opus" : format.rawValue,
+            "--ffmpeg", ffmpegPath,
+            "--output", (outputFolder as NSString).appendingPathComponent(template),
+            "--simple-tui",
+            "--print-errors",
+            "--max-filename-length", "150",
+        ]
+        switch format {
+        case .best: args += ["--bitrate", "disable"]
+        case .mp3, .m4a, .opus: args += ["--bitrate", quality == .best ? "auto" : quality.rawValue.lowercased()]
+        case .flac, .wav: break
+        }
+        // spotDL always writes tags. It embeds Spotify's album cover, which is already square.
+        if !on(Keys.embedThumbnail) || !format.supportsThumbnail {
+            args.append("--skip-album-art")
+        }
+        if on(Keys.sponsorBlock) {
+            args.append("--sponsor-block")
+        }
+        if on(Keys.useArchive) {
+            args += ["--archive", AppDefaults.spotifyArchiveFile.path]
+        }
+        return args
+    }
+}
+
 @MainActor
 final class DownloadJob: ObservableObject, Identifiable {
     enum Status: Equatable {
@@ -95,6 +179,7 @@ final class DownloadJob: ObservableObject, Identifiable {
 
     let id = UUID()
     let url: String
+    let isSpotify: Bool
     @Published var title: String?
     @Published var status: Status = .queued
     @Published var progress: Double = 0
@@ -111,13 +196,22 @@ final class DownloadJob: ObservableObject, Identifiable {
     var skippedCount = 0
     var lastError: String?
     var errorCount = 0
+    /// Spotify lists: tracks in the list and tracks finished so far.
+    var totalItems = 0
+    var completedItems = 0
 
     init(url: String) {
         self.url = url
+        self.isSpotify = SpotifyLink.isSpotify(url)
     }
 
     var isPartial: Bool {
         if case .partial = status { return true }
+        return false
+    }
+
+    var isFailed: Bool {
+        if case .failed = status { return true }
         return false
     }
 
@@ -132,6 +226,14 @@ final class DownloadJob: ObservableObject, Identifiable {
 /// Runs download jobs one at a time.
 @MainActor
 final class DownloadQueue: ObservableObject {
+    struct AddResult {
+        var added = 0
+        /// Links already waiting or downloading.
+        var duplicates = 0
+        /// Words that weren't links.
+        var invalid: [String] = []
+    }
+
     @Published private(set) var jobs: [DownloadJob] = []
     private let deps: Dependencies
     private var isProcessing = false
@@ -140,22 +242,46 @@ final class DownloadQueue: ObservableObject {
         self.deps = deps
     }
 
+    var hasActiveJobs: Bool { jobs.contains { $0.isActive } }
+
     /// Adds every link found in `text` (one or more, separated by spaces or new lines).
     @discardableResult
-    func add(_ text: String) -> Int {
-        let links = text
+    func add(_ text: String) -> AddResult {
+        var result = AddResult()
+        let words = text
             .components(separatedBy: .whitespacesAndNewlines)
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"'")) }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"'()[],;")) }
             .filter { !$0.isEmpty }
-            .map { $0.contains("://") ? $0 : "https://" + $0 }
-            .filter { URL(string: $0)?.host != nil }
-        for link in links {
+        for word in words {
+            guard let link = Self.link(from: word) else {
+                result.invalid.append(word)
+                continue
+            }
+            if jobs.contains(where: { $0.isActive && $0.url == link }) {
+                result.duplicates += 1
+                continue
+            }
             jobs.append(DownloadJob(url: link))
+            result.added += 1
         }
-        if !links.isEmpty {
+        if result.added > 0 {
             Task { await processQueue() }
         }
-        return links.count
+        return result
+    }
+
+    /// A downloadable web link for `word`, or nil if it isn't one.
+    /// Accepts links without "https://" and Spotify `spotify:` URIs.
+    static func link(from word: String) -> String? {
+        if word.lowercased().hasPrefix("spotify:") {
+            return SpotifyLink.fromURI(word)
+        }
+        let candidate = word.contains("://") ? word : "https://" + word
+        guard let parts = URLComponents(string: candidate),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host, host.contains("."), !host.hasPrefix("."), !host.hasSuffix(".")
+        else { return nil }
+        return SpotifyLink.isSpotify(candidate) ? SpotifyLink.clean(candidate) : candidate
     }
 
     func cancel(_ job: DownloadJob) {
@@ -165,8 +291,14 @@ final class DownloadQueue: ObservableObject {
             job.status = .cancelled
             job.detail = "Cancelled"
         } else {
+            // spotDL finishes its current step before it exits, which can take a few seconds.
+            job.detail = "Stopping…"
             job.handle?.cancel()
         }
+    }
+
+    func cancelAll() {
+        jobs.filter(\.isActive).forEach(cancel)
     }
 
     func retry(_ job: DownloadJob) {
@@ -193,69 +325,188 @@ final class DownloadQueue: ObservableObject {
         }
     }
 
+    private func fail(_ job: DownloadJob, _ message: String) {
+        job.status = .failed(message)
+        job.detail = ""
+        objectWillChange.send()
+    }
+
     private func run(_ job: DownloadJob) async {
-        guard let ytdlp = deps.paths[.ytdlp], let ffmpeg = deps.paths[.ffmpeg] else {
-            job.status = .failed("yt-dlp or ffmpeg is missing. Open Settings → Dependencies to install it.")
-            job.detail = ""
-            return
+        let tool: Tool = job.isSpotify ? .spotdl : .ytdlp
+        guard let ffmpeg = deps.paths[.ffmpeg] else {
+            return fail(job, "ffmpeg is missing. Open Settings → Dependencies to install it.")
+        }
+        guard let executable = deps.paths[tool] else {
+            return fail(job, job.isSpotify
+                ? "Spotify links need spotDL, which isn't installed yet. Click Install spotDL, or install it in Settings → Dependencies."
+                : "yt-dlp is missing. Open Settings → Dependencies to install it.")
         }
         let folder = UserDefaults.standard.string(forKey: Keys.saveFolder) ?? AppDefaults.defaultFolder
-        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        } catch {
+            return fail(job, "Can't save to \(FileHelpers.displayPath(folder)): \(error.localizedDescription) Choose another save folder.")
+        }
+        guard FileManager.default.isWritableFile(atPath: folder) else {
+            return fail(job, "Can't save to \(FileHelpers.displayPath(folder)): you don't have permission to write there. Choose another save folder.")
+        }
 
         job.status = .running
         job.detail = "Starting…"
         let tempFolder = AppDefaults.supportFolder.appendingPathComponent("tmp/\(job.id.uuidString)").path
-        try? FileManager.default.createDirectory(atPath: tempFolder, withIntermediateDirectories: true)
+        // spotDL has no separate work folder, so it saves into this staging folder and
+        // finished files are moved into the save folder once it exits.
+        let staging = (tempFolder as NSString).appendingPathComponent("out")
+        try? FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.removeItem(atPath: tempFolder)
             objectWillChange.send()
         }
-        let args = DownloadArguments.build(url: job.url, ffmpegPath: ffmpeg, tempFolder: tempFolder)
-        job.appendLog("$ yt-dlp " + args.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
 
-        let status = await ProcessRunner.run(ytdlp, args, onStart: { job.handle = $0 }) { line in
-            Self.handle(line, for: job)
+        let args: [String]
+        let environment: [String: String]
+        if job.isSpotify {
+            args = SpotifyArguments.build(url: job.url, ffmpegPath: ffmpeg, outputFolder: staging)
+            environment = SpotifyArguments.environment
+            job.detail = "Reading the Spotify link…"
+        } else {
+            args = DownloadArguments.build(url: job.url, ffmpegPath: ffmpeg, tempFolder: tempFolder)
+            environment = [:]
+        }
+        job.appendLog("$ \(tool.command) " + args.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
+
+        let status = await ProcessRunner.run(
+            executable, args, extraEnvironment: environment, currentDirectory: folder,
+            onStart: { job.handle = $0 }
+        ) { line in
+            if job.isSpotify { Self.handleSpotify(line, for: job) } else { Self.handle(line, for: job) }
         }
         job.handle = nil
 
+        if job.isSpotify {
+            // After a cancel, keep the tracks spotDL had finished and drop half-written ones.
+            if job.cancelRequested { await Self.removeUnfinished(in: staging, ffmpeg: ffmpeg) }
+            job.files = Self.moveFinished(from: staging, to: folder)
+        }
+        finish(job, status: status, toolName: tool.name)
+    }
+
+    /// Resolves once nothing is downloading (used when quitting), or after `timeout` seconds.
+    func waitUntilIdle(timeout: Double) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isProcessing && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    private func finish(_ job: DownloadJob, status: Int32, toolName: String) {
+        let failedSome = status != 0 || job.errorCount > 0
         if job.cancelRequested {
             job.status = .cancelled
-            job.detail = "Cancelled"
-        } else if status == 0 {
+            job.detail = job.files.isEmpty ? "Cancelled"
+                : "Cancelled · kept \(job.files.count) finished track\(job.files.count == 1 ? "" : "s")"
+        } else if !job.files.isEmpty && failedSome {
+            // A playlist where some tracks failed: yt-dlp keeps going and exits non-zero at the end;
+            // spotDL exits 0 but lists the failures.
             job.progress = 1
-            if job.files.isEmpty && job.skippedCount > 0 {
+            let failed = max(job.errorCount, 1)
+            job.status = .partial("\(failed) couldn't be downloaded: \(Self.friendly(job.lastError, job: job) ?? "see the log.")")
+            job.detail = "Saved \(job.files.count) file\(job.files.count == 1 ? "" : "s")"
+        } else if !failedSome {
+            job.progress = 1
+            // spotDL prints nothing for tracks already in its archive, so no files means all skipped.
+            if job.files.isEmpty && (job.skippedCount > 0 || job.isSpotify) {
                 job.status = .skipped
                 job.detail = "Already downloaded. Skipped."
             } else {
                 job.status = .finished
                 job.detail = job.files.count > 1 ? "Saved \(job.files.count) files" : "Saved"
             }
-        } else if !job.files.isEmpty {
-            // yt-dlp keeps going after a failed playlist item but exits non-zero at the end.
-            job.progress = 1
-            let failed = max(job.errorCount, 1)
-            job.status = .partial("\(failed) couldn't be downloaded: \(Self.friendly(job.lastError, url: job.url) ?? "see the log.")")
-            job.detail = "Saved \(job.files.count) file\(job.files.count == 1 ? "" : "s")"
         } else {
-            let message = Self.friendly(job.lastError, url: job.url)
-                ?? "yt-dlp stopped with code \(status). Open the log for details."
+            let message = Self.friendly(job.lastError, job: job)
+                ?? "\(toolName) stopped with code \(status). Open the log for details."
             job.status = .failed(message)
             job.detail = ""
         }
     }
 
-    /// Turns yt-dlp's error text into something clearer for common cases.
-    private static func friendly(_ error: String?, url: String) -> String? {
+    /// Deletes staged files spotDL hadn't finished. It writes the album tag in its last step,
+    /// so a file without one was still being converted or tagged.
+    private static func removeUnfinished(in staging: String, ffmpeg: String) async {
+        let fm = FileManager.default
+        let ffprobe = ((ffmpeg as NSString).deletingLastPathComponent as NSString).appendingPathComponent("ffprobe")
+        guard let items = fm.enumerator(atPath: staging) else { return }
+        let files = items.compactMap { $0 as? String }
+            .map { (staging as NSString).appendingPathComponent($0) }
+            .filter { var dir: ObjCBool = false; return fm.fileExists(atPath: $0, isDirectory: &dir) && !dir.boolValue }
+        for file in files {
+            var complete = false
+            if fm.isExecutableFile(atPath: ffprobe) {
+                let (status, album) = await ProcessRunner.output(
+                    ffprobe, ["-v", "error", "-show_entries", "format_tags=album:stream_tags=album",
+                              "-of", "default=nw=1:nk=1", file], includeStderr: false)
+                complete = status == 0 && !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !complete { try? fm.removeItem(atPath: file) }
+        }
+    }
+
+    /// Moves everything spotDL finished from the staging folder into the save folder,
+    /// keeping sub-folders, and returns the new paths.
+    nonisolated static func moveFinished(from staging: String, to folder: String) -> [String] {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: staging).standardizedFileURL
+        guard let items = fm.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey],
+                                        options: [.skipsHiddenFiles]) else { return [] }
+        var moved: [String] = []
+        for case let url as URL in items {
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+            let relative = String(url.standardizedFileURL.path.dropFirst(base.path.count + 1))
+            let destination = URL(fileURLWithPath: folder).appendingPathComponent(relative)
+            do {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+                try fm.moveItem(at: url, to: destination)
+                moved.append(destination.path)
+            } catch {
+                continue
+            }
+        }
+        return moved.sorted()
+    }
+
+    /// Turns error text into something clearer for common cases.
+    private static func friendly(_ error: String?, job: DownloadJob) -> String? {
         guard let error else { return nil }
-        let host = URL(string: url)?.host?.lowercased() ?? ""
-        if host.hasSuffix("spotify.com") {
-            return "Spotify isn't supported. Its music is DRM-protected, so yt-dlp can't download it. Search for the song on YouTube, YouTube Music or SoundCloud and paste that link instead."
+        if job.isSpotify {
+            if error.hasPrefix("No results found for song:") {
+                let song = error.dropFirst("No results found for song:".count).trimmingCharacters(in: .whitespaces)
+                return "No match on YouTube Music for \"\(song)\"."
+            }
+            if error.contains("YT-DLP download error") {
+                return "YouTube Music wouldn't give the audio for a matched song (it may be unavailable in your region). Retry later, or find the song on YouTube and paste that link."
+            }
+            if error.localizedCaseInsensitiveContains("rate") && error.localizedCaseInsensitiveContains("limit") {
+                return "Spotify is limiting requests right now. Wait a few minutes and try again."
+            }
+            if job.files.isEmpty && job.totalItems == 0 && job.title == nil {
+                return "spotDL couldn't read this Spotify link. Check that it's a public track, album or playlist (private playlists can't be read). (\(error))"
+            }
+            return error
         }
         if error.contains("DRM") {
             return "This is DRM-protected, so yt-dlp can't download it. (\(error))"
         }
+        if error.contains("Operation not permitted") && error.localizedCaseInsensitiveContains("cookies") {
+            return "macOS blocked reading Safari's cookies. Give Music Downloader Full Disk Access in System Settings → Privacy & Security, or pick another browser in Settings → Advanced."
+        }
+        if error.contains("Sign in to confirm") {
+            return "YouTube wants a sign-in to confirm you're not a bot. In Settings → Advanced, choose a browser where you're signed in to YouTube. (\(error))"
+        }
         return error
     }
+
+    // MARK: - yt-dlp output
 
     private static let itemPattern = try! NSRegularExpression(pattern: #"Downloading (?:item|video) (\d+) of (\d+)"#)
 
@@ -320,5 +571,70 @@ final class DownloadQueue: ObservableObject {
     private static func itemPrefix(_ job: DownloadJob) -> String {
         guard let item = job.currentItem else { return "" }
         return "Track \(item) · "
+    }
+
+    // MARK: - spotDL output
+
+    private static let spotifyFound = try! NSRegularExpression(pattern: #"^Found (\d+) songs? in (.+) \(([^()]+)\)$"#)
+    private static let spotifyStep = try! NSRegularExpression(
+        pattern: #"^(.+): (Searching for song|Getting audio meta|Downloading|Embedding metadata|Done)$"#)
+    private static let spotifyCount = try! NSRegularExpression(pattern: #"^(\d+)/(\d+) complete$"#)
+    /// Error lines. With --print-errors spotDL ends with one "<track link> - Error: message" line per failed track.
+    private static let spotifyError = try! NSRegularExpression(
+        pattern: #"^(?:(https?://\S+) - )?([A-Za-z.]*(?:Error|Exception)): (.+)$"#)
+
+    private static func groups(_ regex: NSRegularExpression, _ line: String) -> [String]? {
+        guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        return (0..<match.numberOfRanges).map { index in
+            Range(match.range(at: index), in: line).map { String(line[$0]) } ?? ""
+        }
+    }
+
+    private static func handleSpotify(_ rawLine: String, for job: DownloadJob) {
+        // spotDL pads lines with spaces to the terminal width.
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return }
+        job.appendLog(line)
+
+        if let g = groups(spotifyCount, line) {
+            job.completedItems = Int(g[1]) ?? 0
+            job.totalItems = Int(g[2]) ?? job.totalItems
+            if job.totalItems > 0 { job.progress = Double(job.completedItems) / Double(job.totalItems) }
+            job.currentItem = "\(job.completedItems) of \(job.totalItems)"
+        } else if job.cancelRequested {
+            return
+        } else if let g = groups(spotifyStep, line) {
+            let song = g[1]
+            if job.title == nil { job.title = song }
+            job.currentTitle = song
+            job.status = .running
+            let (text, stepProgress): (String, Double) = switch g[2] {
+            case "Searching for song": ("Finding it on YouTube Music…", 0.1)
+            case "Getting audio meta": ("Found a match…", 0.25)
+            case "Downloading": ("Downloading…", 0.5)
+            case "Embedding metadata": ("Adding tags and cover art…", 0.9)
+            default: ("Done", 1)
+            }
+            if job.totalItems > 1 {
+                job.detail = "\(job.completedItems) of \(job.totalItems) done · \(song): \(text)"
+            } else {
+                job.progress = max(job.progress, stepProgress)
+                job.detail = text
+            }
+        } else if let g = groups(spotifyFound, line) {
+            let count = Int(g[1]) ?? 0
+            job.title = g[2]
+            job.totalItems = count
+            job.currentItem = "0 of \(count)"
+            job.detail = count == 1 ? "1 song" : "\(count) songs"
+            if count == 0 {
+                job.lastError = "Spotify returned no songs for this link."
+                job.errorCount += 1
+            }
+        } else if let g = groups(spotifyError, line) {
+            // "No results found for song: …" reads fine alone; keep the type for anything else.
+            job.lastError = g[2] == "LookupError" ? g[3] : "\(g[2]): \(g[3])"
+            if !g[1].isEmpty { job.errorCount += 1 }
+        }
     }
 }

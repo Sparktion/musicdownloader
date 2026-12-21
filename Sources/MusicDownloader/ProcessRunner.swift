@@ -17,16 +17,34 @@ final class RunningProcess {
         try? pkill.run()
         pkill.waitUntilExit()
         process.terminate()
+        // Programs may catch the polite stop (spotDL does, to exit cleanly).
+        // If one is still running after 10 seconds, force it.
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [process] in
+            guard process.isRunning else { return }
+            let force = Process()
+            force.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            force.arguments = ["-KILL", "-P", String(pid)]
+            try? force.run()
+            force.waitUntilExit()
+            kill(pid, SIGKILL)
+        }
     }
 }
 
 enum ProcessRunner {
-    /// GUI apps don't inherit the shell's PATH, so add the usual Homebrew locations.
+    /// Folders searched for tools before the inherited PATH. GUI apps don't get the shell's PATH,
+    /// so this adds Homebrew's folders, pipx's ~/.local/bin (spotDL) and MacPorts.
+    static let toolDirectories: [String] = [
+        "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin",
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
+        "/opt/local/bin",
+    ]
+
     static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
-        let extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"]
         let current = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = (extra + [current]).joined(separator: ":")
+        env["PATH"] = (toolDirectories + [current]).joined(separator: ":")
         env["NO_COLOR"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["HOMEBREW_NO_ENV_HINTS"] = "1"
@@ -41,13 +59,18 @@ enum ProcessRunner {
         _ executable: String,
         _ arguments: [String],
         includeStderr: Bool = true,
+        extraEnvironment: [String: String] = [:],
+        currentDirectory: String? = nil,
         onStart: (@MainActor (RunningProcess) -> Void)? = nil,
         onLine: @escaping @MainActor (String) -> Void
     ) async -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        process.environment = environment
+        process.environment = environment.merging(extraEnvironment) { _, new in new }
+        if let currentDirectory {
+            process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true)
+        }
         process.standardInput = FileHandle.nullDevice
 
         let pipe = Pipe()
@@ -74,13 +97,13 @@ enum ProcessRunner {
                 while let index = buffer.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
                     let lineData = buffer[buffer.startIndex..<index]
                     buffer.removeSubrange(buffer.startIndex...index)
-                    if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
-                        await onLine(line)
-                    }
+                    // Decoding never fails: a stray invalid byte becomes U+FFFD instead of losing the line.
+                    let line = String(decoding: lineData, as: UTF8.self)
+                    if !line.isEmpty { await onLine(line) }
                 }
             }
-            if !buffer.isEmpty, let line = String(data: buffer, encoding: .utf8) {
-                await onLine(line)
+            if !buffer.isEmpty {
+                await onLine(String(decoding: buffer, as: UTF8.self))
             }
             process.waitUntilExit()
             return process.terminationStatus
@@ -88,9 +111,11 @@ enum ProcessRunner {
     }
 
     /// Runs a program and returns its exit status and full output.
-    static func output(_ executable: String, _ arguments: [String], includeStderr: Bool = true) async -> (Int32, String) {
+    static func output(_ executable: String, _ arguments: [String], includeStderr: Bool = true,
+                       extraEnvironment: [String: String] = [:]) async -> (Int32, String) {
         var lines: [String] = []
-        let status = await run(executable, arguments, includeStderr: includeStderr) { lines.append($0) }
+        let status = await run(executable, arguments, includeStderr: includeStderr,
+                               extraEnvironment: extraEnvironment) { lines.append($0) }
         return (status, lines.joined(separator: "\n"))
     }
 }

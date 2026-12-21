@@ -8,19 +8,25 @@ struct ToolRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            StatusIcon(ok: deps.paths[tool] != nil, optional: !tool.isRequired)
+            if deps.hasRefreshed {
+                StatusIcon(ok: deps.paths[tool] != nil, optional: !tool.isRequired)
+            } else {
+                ProgressView().controlSize(.small).frame(width: 26)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(tool.name).font(.headline)
-                    if !tool.isRequired {
-                        Text("Recommended")
+                    if let badge = tool.badge {
+                        Text(badge)
                             .font(.caption2)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.quaternary, in: Capsule())
                     }
                 }
                 Text(tool.summary).font(.caption).foregroundStyle(.secondary)
-                if let version = deps.versions[tool] {
+                if !deps.hasRefreshed {
+                    Text("Checking…").font(.caption).foregroundStyle(.secondary)
+                } else if let version = deps.versions[tool] {
                     HStack(spacing: 4) {
                         Text("Installed: \(version)").font(.caption).monospacedDigit()
                         if let latest = deps.updates[tool] {
@@ -30,7 +36,9 @@ struct ToolRow: View {
                 }
             }
             Spacer()
-            if deps.paths[tool] == nil {
+            if !deps.hasRefreshed {
+                EmptyView()
+            } else if deps.paths[tool] == nil {
                 Button("Install") { Task { await deps.install([tool]) } }
                     .disabled(deps.brewPath == nil || deps.isBusy)
             } else if deps.updates[tool] != nil {

@@ -19,7 +19,6 @@ struct DownloadView: View {
                     Text(notice).font(.caption).foregroundStyle(.red)
                 }
                 OptionsPanel()
-                SaveFolderRow()
             }
             .padding(16)
             Divider()
@@ -124,8 +123,6 @@ struct OptionsPanel: View {
                 }
                 Divider()
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                    SwitchRow(title: "Extract audio (-x)", isOn: .constant(true), enabled: false,
-                              help: "-x: always on. Music Downloader only saves audio.")
                     ForEach(DownloadOption.all) { OptionToggle(option: $0) }
                 }
             }

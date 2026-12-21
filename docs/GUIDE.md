@@ -13,7 +13,6 @@ Every switch is remembered between launches. The yt-dlp option each one turns on
 
 | Option | What it does | yt-dlp option |
 | --- | --- | --- |
-| Extract audio | Always on: the app saves audio only | `-x` |
 | Embed metadata | Writes title, artist, album and date tags | `--embed-metadata` |
 | Embed thumbnail | Adds the video thumbnail (or Spotify cover) as cover art | `--embed-thumbnail --convert-thumbnails jpg` |
 | Square album art | Crops the cover art to a square | crop with FFmpeg |

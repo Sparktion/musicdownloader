@@ -1,0 +1,239 @@
+import AppKit
+import SwiftUI
+
+struct DownloadView: View {
+    @EnvironmentObject private var deps: Dependencies
+    @EnvironmentObject private var queue: DownloadQueue
+    @AppStorage(Keys.onboardingDone) private var onboardingDone = true
+    @ViewState private var urlText = ""
+    @ViewState private var notice: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if deps.hasRefreshed && !deps.requiredReady {
+                missingBanner
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                urlBar
+                if let notice {
+                    Text(notice).font(.caption).foregroundStyle(.red)
+                }
+                OptionsPanel()
+                SaveFolderRow()
+            }
+            .padding(16)
+            Divider()
+            JobsList()
+        }
+    }
+
+    private var urlBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "link").foregroundStyle(.secondary)
+            TextField("Paste a link (YouTube, SoundCloud, Bandcamp…)", text: $urlText)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(start)
+            Button("Paste") {
+                if let text = NSPasteboard.general.string(forType: .string) {
+                    urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            Button(action: start) {
+                Label("Download", systemImage: "arrow.down.circle.fill")
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .disabled(urlText.trimmingCharacters(in: .whitespaces).isEmpty || !deps.requiredReady)
+        }
+        .controlSize(.large)
+    }
+
+    private var missingBanner: some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("yt-dlp or ffmpeg isn't installed.")
+            Spacer()
+            Button("Set Up") { onboardingDone = false }
+        }
+        .padding(10)
+        .background(.orange.opacity(0.12))
+    }
+
+    private func start() {
+        let added = queue.add(urlText)
+        if added == 0 {
+            notice = "That doesn't look like a link."
+        } else {
+            notice = nil
+            urlText = ""
+        }
+    }
+}
+
+struct OptionsPanel: View {
+    @AppStorage(Keys.audioFormat) private var format = AudioFormat.mp3.rawValue
+    @AppStorage(Keys.audioQuality) private var quality = AudioQuality.best.rawValue
+
+    private let columns = [
+        GridItem(.flexible(), alignment: .leading),
+        GridItem(.flexible(), alignment: .leading),
+    ]
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 20) {
+                    Picker("Format", selection: $format) {
+                        ForEach(AudioFormat.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    .frame(maxWidth: 260)
+                    Picker("Quality", selection: $quality) {
+                        ForEach(AudioQuality.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    .frame(maxWidth: 220)
+                    .disabled(!(AudioFormat(rawValue: format) ?? .mp3).usesQuality)
+                    .help("--audio-quality. Not used for lossless or original formats.")
+                }
+                Divider()
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    Toggle("Extract audio (-x)", isOn: .constant(true))
+                        .disabled(true)
+                        .help("-x: always on. Music Downloader only saves audio.")
+                    ForEach(DownloadOption.all) { OptionToggle(option: $0) }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+            .padding(6)
+        } label: {
+            Label("Options", systemImage: "slider.horizontal.3")
+        }
+    }
+}
+
+struct OptionToggle: View {
+    let option: DownloadOption
+    @AppStorage private var isOn: Bool
+    @AppStorage private var requirementOn: Bool
+
+    init(option: DownloadOption) {
+        self.option = option
+        _isOn = AppStorage(wrappedValue: AppDefaults.options[option.key] ?? false, option.key)
+        let requirement = option.requires ?? "__always_on"
+        _requirementOn = AppStorage(wrappedValue: true, requirement)
+    }
+
+    var body: some View {
+        Toggle(option.title, isOn: $isOn)
+            .disabled(!requirementOn)
+            .help(option.help)
+    }
+}
+
+struct JobsList: View {
+    @EnvironmentObject private var queue: DownloadQueue
+
+    var body: some View {
+        if queue.jobs.isEmpty {
+            ContentUnavailableView(
+                "No downloads yet",
+                systemImage: "music.note.list",
+                description: Text("Paste a link above and press Download. You can paste several links at once.")
+            )
+            .frame(maxHeight: .infinity)
+        } else {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Downloads").font(.headline)
+                    Spacer()
+                    Button("Clear Finished") { queue.clearFinished() }
+                        .disabled(!queue.jobs.contains { !$0.isActive })
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                List {
+                    ForEach(queue.jobs.reversed()) { job in
+                        JobRow(job: job)
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+}
+
+struct JobRow: View {
+    @EnvironmentObject private var queue: DownloadQueue
+    @ObservedObject var job: DownloadJob
+    @ViewState private var showLog = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                statusIcon.frame(width: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(job.title ?? job.url)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1).truncationMode(.tail)
+                    if job.title != nil {
+                        Text(job.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if case .failed(let message) = job.status {
+                        Text(message).font(.caption).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    } else if !job.detail.isEmpty {
+                        Text(job.detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Spacer()
+                buttons
+            }
+            if job.status == .running || job.status == .converting {
+                if job.status == .converting {
+                    ProgressView().progressViewStyle(.linear)
+                } else {
+                    ProgressView(value: job.progress)
+                }
+            }
+            if showLog {
+                LogView(lines: job.log, height: 120)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var statusIcon: some View {
+        switch job.status {
+        case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
+        case .running, .converting: Image(systemName: "arrow.down.circle").foregroundStyle(.tint)
+        case .finished: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .skipped: Image(systemName: "forward.end.circle").foregroundStyle(.secondary)
+        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .cancelled: Image(systemName: "minus.circle").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        HStack(spacing: 6) {
+            if job.status == .finished, let file = job.files.last {
+                Button("Show in Finder") { FileHelpers.reveal(file) }
+            }
+            if case .failed = job.status {
+                Button("Retry") { queue.retry(job) }
+            }
+            if job.status == .cancelled {
+                Button("Retry") { queue.retry(job) }
+            }
+            if job.isActive {
+                Button("Cancel") { queue.cancel(job) }
+            }
+            Button { showLog.toggle() } label: { Image(systemName: "text.alignleft") }
+                .help(showLog ? "Hide log" : "Show log")
+            if !job.isActive {
+                Button { queue.remove(job) } label: { Image(systemName: "xmark") }
+                    .help("Remove from list")
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+}

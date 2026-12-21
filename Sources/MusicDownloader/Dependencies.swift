@@ -67,12 +67,18 @@ final class Dependencies: ObservableObject {
     @Published private(set) var waitingForHomebrew = false
 
     private var refreshTask: Task<Void, Never>?
+    /// Set when someone asks for a refresh while one runs: the running task then reads everything again.
+    private var refreshAgain = false
     /// Developer aid for checking the UI: MUSICDOWNLOADER_SIMULATE=fresh-mac pretends nothing is
     /// installed (as on a new Mac); =updates pretends every tool has an update. Nothing is changed.
     private static let simulate = ProcessInfo.processInfo.environment["MUSICDOWNLOADER_SIMULATE"] ?? ""
     private var backgroundCheck: Task<Void, Never>?
     private var didBackgroundCheck = false
     private var homebrewWatcher: Task<Void, Never>?
+    /// Changes each time a watcher starts or stops, so an old, cancelled watcher can tell it's no longer current.
+    private var homebrewWatchID = 0
+    /// The quiet `brew update` of the launch-time check, so it can be stopped if it hangs.
+    private var backgroundProcess: RunningProcess?
 
     var isBusy: Bool { activity != nil }
     var requiredReady: Bool { Tool.allCases.filter(\.isRequired).allSatisfy { paths[$0] != nil } }
@@ -110,7 +116,12 @@ final class Dependencies: ObservableObject {
     }
 
     func isBrewManaged(_ tool: Tool) -> Bool {
-        resolvedPath(tool)?.contains("/Cellar/") ?? false
+        paths[tool].map(Self.isInCellar) ?? false
+    }
+
+    /// Whether a program (after following links) is one Homebrew installed.
+    static func isInCellar(_ path: String) -> Bool {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path.contains("/Cellar/")
     }
 
     func isPipxManaged(_ tool: Tool) -> Bool {
@@ -119,12 +130,21 @@ final class Dependencies: ObservableObject {
 
     func refresh() async {
         // Several views ask for a refresh when they appear. Run one at a time, and let a
-        // second caller wait for the running one so it never sees a half-filled list.
-        if let running = refreshTask { return await running.value }
-        let task = Task { await performRefresh() }
+        // second caller wait for the running one so it never sees a half-filled list. The running
+        // one may have started before that caller changed something, so it reads everything again.
+        if let running = refreshTask {
+            refreshAgain = true
+            return await running.value
+        }
+        let task = Task {
+            repeat {
+                refreshAgain = false
+                await performRefresh()
+            } while refreshAgain
+            refreshTask = nil
+        }
         refreshTask = task
         await task.value
-        refreshTask = nil
     }
 
     private func performRefresh() async {
@@ -151,8 +171,7 @@ final class Dependencies: ObservableObject {
     }
 
     func install(_ tools: [Tool]) async {
-        await backgroundCheck?.value
-        guard !tools.isEmpty, !isBusy else { return }
+        guard !tools.isEmpty, await waitForBackgroundCheck() else { return }
         // Everything installs through Homebrew, so get Homebrew first; installing carries on after.
         guard brewPath != nil else { return installHomebrew() }
         activity = "Installing \(tools.map(\.name).joined(separator: ", "))…"
@@ -171,20 +190,23 @@ final class Dependencies: ObservableObject {
     /// plus a fresh copy of its own yt-dlp, missing tools get installed, and a yt-dlp installed
     /// some other way uses its own `-U` updater.
     func update(_ tools: [Tool]) async {
-        await backgroundCheck?.value
-        guard !tools.isEmpty, !isBusy else { return }
-        activity = "Updating…"
+        guard !tools.isEmpty, await waitForBackgroundCheck() else { return }
         let missingTools = tools.filter { paths[$0] == nil }
+        // Missing tools install through Homebrew, so get Homebrew first; installing carries on after.
+        guard brewPath != nil || missingTools.isEmpty else { return installHomebrew() }
+        activity = "Updating…"
         let brewTools = tools.filter { paths[$0] != nil && isBrewManaged($0) }
         let pipxTools = tools.filter { paths[$0] != nil && isPipxManaged($0) }
         let otherTools = tools.filter { paths[$0] != nil && !isBrewManaged($0) && !isPipxManaged($0) }
 
-        if !brewTools.isEmpty {
+        var formulae = brewTools.map(\.package)
+        // pipx (which installs spotDL) usually comes from Homebrew; keep it current alongside spotDL.
+        if pipxTools.contains(.spotdl), let pipx = Self.locate("pipx"), Self.isInCellar(pipx) {
+            formulae.append("pipx")
+        }
+        if !formulae.isEmpty {
             // `brew update` also updates Homebrew itself.
             await brew(["update"])
-            var formulae = brewTools.map(\.package)
-            // pipx (which installs spotDL) comes from Homebrew too; keep it current alongside spotDL.
-            if tools.contains(.spotdl), Self.locate("pipx") != nil { formulae.append("pipx") }
             await brew(["upgrade"] + formulae)
         }
         let missingBrew = missingTools.filter { !$0.usesPipx }
@@ -227,11 +249,21 @@ final class Dependencies: ObservableObject {
 
     /// Asks Homebrew (and PyPI, for spotDL) which tools have newer versions.
     func checkForUpdates(fetch: Bool = true) async {
-        await backgroundCheck?.value
-        guard !isBusy else { return }
+        guard await waitForBackgroundCheck() else { return }
         activity = "Checking for updates…"
         await performUpdateCheck(fetch: fetch, quiet: false)
         activity = nil
+    }
+
+    /// Waits for the launch-time check to finish, showing it as the current activity so buttons
+    /// show progress and turn off. Returns false if something else is already running.
+    private func waitForBackgroundCheck() async -> Bool {
+        guard !isBusy else { return false }
+        guard let check = backgroundCheck else { return true }
+        activity = "Checking for updates…"
+        await check.value
+        activity = nil
+        return true
     }
 
     private func performUpdateCheck(fetch: Bool, quiet: Bool) async {
@@ -239,7 +271,9 @@ final class Dependencies: ObservableObject {
         var json = ""
         if let brewPath {
             // `brew update` refreshes the list of versions and updates Homebrew itself.
-            if fetch { await brew(["update"], quiet: quiet) }
+            if fetch {
+                if quiet { await quietBrewUpdate(brewPath) } else { await brew(["update"]) }
+            }
             json = await ProcessRunner.output(brewPath, ["outdated", "--formula", "--json=v2"], includeStderr: false).1
         }
         if let data = json.data(using: .utf8),
@@ -268,6 +302,33 @@ final class Dependencies: ObservableObject {
         }
     }
 
+    /// `brew update` without output, stopped after 2 minutes so a stalled network can't hold up
+    /// Install and Update, which wait for the launch-time check.
+    /// Stopping brew may not end the wait: a stuck git grandchild can keep its output open, so
+    /// this returns at the time limit whether or not the process has finished.
+    private func quietBrewUpdate(_ brewPath: String) async {
+        let once = Once()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish: @MainActor () -> Void = {
+                guard !once.done else { return }
+                once.done = true
+                continuation.resume()
+            }
+            Task { @MainActor [weak self] in
+                await ProcessRunner.run(brewPath, ["update"],
+                                        onStart: { self?.backgroundProcess = $0 },
+                                        onLine: { _ in })
+                self?.backgroundProcess = nil
+                finish()
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000_000)
+                if !once.done { self?.backgroundProcess?.cancel() }
+                finish()
+            }
+        }
+    }
+
     // MARK: - Homebrew
 
     static let homebrewInstallURL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
@@ -279,18 +340,31 @@ final class Dependencies: ObservableObject {
     func installHomebrew() {
         guard brewPath == nil, !Self.simulate.contains("fresh-mac") else { return }
         let script = AppDefaults.supportFolder.appendingPathComponent("Install Homebrew.command")
+        // The script writes the installer's exit status here when it ends; the watcher waits for it.
+        let statusPath = Self.homebrewStatusFile.path.replacingOccurrences(of: "'", with: "'\\''")
         let contents = """
         #!/bin/bash
+        STATUS_FILE='\(statusPath)'
+        trap 'echo 1 > "$STATUS_FILE"; exit 1' HUP INT TERM
         clear
         echo "Music Downloader: installing Homebrew with its official installer."
         echo "When asked, type your Mac password (nothing shows while you type) and press Return."
         echo "When it says \"Press RETURN\", press Return to continue."
         echo
         /bin/bash -c "$(curl -fsSL \(Self.homebrewInstallURL))"
+        STATUS=$?
+        trap - HUP INT TERM
+        echo "$STATUS" > "$STATUS_FILE"
         echo
-        echo "Finished. You can close this window and go back to Music Downloader."
+        if [ "$STATUS" -eq 0 ]; then
+          echo "Finished. You can close this window and go back to Music Downloader."
+        else
+          echo "Homebrew's installer stopped (code $STATUS). Read the lines above, close this window,"
+          echo "then click Install Homebrew in Music Downloader to try again."
+        fi
 
         """
+        try? FileManager.default.removeItem(at: Self.homebrewStatusFile)
         do {
             try contents.write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -304,29 +378,44 @@ final class Dependencies: ObservableObject {
         watchForHomebrew()
     }
 
-    /// Checks every few seconds (for up to an hour) until Homebrew is installed,
-    /// then installs whatever tools are missing.
+    private static var homebrewStatusFile: URL {
+        AppDefaults.supportFolder.appendingPathComponent("homebrew-install-status")
+    }
+
+    /// Checks every few seconds (for up to an hour) until the installer script has finished,
+    /// then installs whatever tools are missing. `brew` appears before the installer is done,
+    /// so the script's status file, not `brew` itself, says when it's over.
     private func watchForHomebrew() {
         homebrewWatcher?.cancel()
+        homebrewWatchID += 1
+        let id = homebrewWatchID
         waitingForHomebrew = true
         homebrewWatcher = Task {
-            defer { waitingForHomebrew = false }
+            // A cancelled watcher must not clear the flag for a newer one.
+            defer { if homebrewWatchID == id { waitingForHomebrew = false } }
             for _ in 0..<1200 {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 if Task.isCancelled { return }
-                if Self.locate("brew") != nil {
-                    append("Homebrew is installed.")
-                    await refresh()
-                    waitingForHomebrew = false
-                    await install(missing)
+                guard let status = try? String(contentsOf: Self.homebrewStatusFile, encoding: .utf8) else { continue }
+                try? FileManager.default.removeItem(at: Self.homebrewStatusFile)
+                await refresh()
+                if Task.isCancelled { return }
+                guard brewPath != nil else {
+                    let code = status.trimmingCharacters(in: .whitespacesAndNewlines)
+                    append("Homebrew's installer stopped (code \(code)). See the Terminal window, then click Install Homebrew to try again.")
                     return
                 }
+                append("Homebrew is installed.")
+                waitingForHomebrew = false
+                await install(missing)
+                return
             }
         }
     }
 
     func stopWaitingForHomebrew() {
         homebrewWatcher?.cancel()
+        homebrewWatchID += 1
         waitingForHomebrew = false
     }
 
@@ -404,4 +493,10 @@ final class Dependencies: ObservableObject {
         log.append(line)
         if log.count > 600 { log.removeFirst(log.count - 600) }
     }
+}
+
+/// Marks that something happened once, for code that may finish two ways.
+@MainActor
+private final class Once {
+    var done = false
 }

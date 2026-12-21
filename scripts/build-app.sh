@@ -1,8 +1,9 @@
 #!/bin/bash
 # Builds dist/Music Downloader.app from source, for Apple Silicon and Intel Macs (macOS 14+).
-# Usage: scripts/build-app.sh [--install] [--zip]
+# Usage: scripts/build-app.sh [--install] [--zip] [--dmg]
 #   --install  copies the app to ~/Applications
 #   --zip      also makes dist/Music-Downloader-<version>.zip for a GitHub release
+#   --dmg      also makes dist/Music-Downloader-<version>.dmg (drag the app to Applications)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -40,6 +41,17 @@ for arg in "$@"; do
       rm -f "${ZIP}"
       ditto -c -k --keepParent "${APP}" "${ZIP}"
       echo "Zipped ${ZIP}"
+      ;;
+    --dmg)
+      DMG="dist/Music-Downloader-${VERSION}.dmg"
+      STAGE="dist/dmg"
+      rm -rf "${STAGE}" "${DMG}"
+      mkdir -p "${STAGE}"
+      ditto "${APP}" "${STAGE}/${APP_NAME}.app"
+      ln -s /Applications "${STAGE}/Applications"
+      hdiutil create -quiet -volname "${APP_NAME}" -srcfolder "${STAGE}" -fs HFS+ -format UDZO "${DMG}"
+      rm -rf "${STAGE}"
+      echo "Made ${DMG}"
       ;;
   esac
 done

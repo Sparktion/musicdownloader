@@ -15,6 +15,8 @@ scripts/build-app.sh --install
 
 - `--install` copies it to `~/Applications`.
 - `--zip` also makes `dist/Music-Downloader-<version>.zip` for a release.
+- `--dmg` also makes `dist/Music-Downloader-<version>.dmg`, a disk image with the app and a link to
+  Applications.
 
 For a quick run during development, use `swift run`.
 
@@ -24,8 +26,8 @@ it has to allow it once in System Settings, as the README explains.
 ## Releases
 
 The version is `CFBundleShortVersionString` in `Resources/Info.plist`. Pushing a tag that starts with
-`v` runs [the release workflow](../.github/workflows/release.yml), which builds the zip and publishes a
-GitHub release with it:
+`v` runs [the release workflow](../.github/workflows/release.yml), which builds the zip and DMG and
+publishes a GitHub release with both:
 
 ```bash
 git tag v1.0.0

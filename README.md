@@ -25,8 +25,9 @@
 
 ## Install
 
-1. Download `Music-Downloader-<version>.zip` from the [latest release](https://github.com/Sparktion/musicdownloader/releases/latest) and open it.
-2. Drag **Music Downloader** into your **Applications** folder.
+1. Download `Music-Downloader-<version>.dmg` from the [latest release](https://github.com/Sparktion/musicdownloader/releases/latest) and open it.
+   (A `.zip` of the same app is there too.)
+2. Drag **Music Downloader** onto the **Applications** folder in the window that opens.
 3. Open it. The first time, macOS says it can't check the app for malicious software, because the app
    isn't notarized by Apple. Click **Done**, then open **System Settings → Privacy & Security**,
    scroll down and click **Open Anyway** next to Music Downloader. You only do this once.

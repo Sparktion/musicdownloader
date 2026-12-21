@@ -14,6 +14,7 @@ swift run                            # run the debug build
 scripts/build-app.sh                 # universal (arm64 + x86_64) release app in dist/Music Downloader.app
 scripts/build-app.sh --install       # also copy it to ~/Applications
 scripts/build-app.sh --zip           # also make dist/Music-Downloader-<version>.zip
+scripts/build-app.sh --dmg           # also make dist/Music-Downloader-<version>.dmg
 ```
 
 There are no tests or linters. Check changes by building, launching the app and using it. To preview
@@ -27,7 +28,7 @@ MUSICDOWNLOADER_SIMULATE=updates   "dist/Music Downloader.app/Contents/MacOS/Mus
 ## Releases
 
 The version is `CFBundleShortVersionString` in `Resources/Info.plist`. Pushing a `v*` tag runs
-`.github/workflows/release.yml`, which runs `scripts/build-app.sh --zip` on a GitHub macOS runner and
+`.github/workflows/release.yml`, which runs `scripts/build-app.sh --zip --dmg` on a GitHub macOS runner and
 publishes a GitHub release. The app is signed ad hoc and not notarized.
 
 Keep `scripts/build-app.sh` pure ASCII and write variables as `${VAR}`: CI runs it in the C locale,

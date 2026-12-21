@@ -41,15 +41,27 @@ enum DownloadArguments {
         }
         if on(Keys.embedThumbnail) && format.supportsThumbnail {
             args += ["--embed-thumbnail", "--convert-thumbnails", "jpg"]
-            if on(Keys.squareArt) {
-                args += ["--ppa", "ThumbnailsConvertor+FFmpeg_o:-c:v mjpeg -vf crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\""]
+            if on(Keys.squareArt), let script = AppDefaults.installCropScript() {
+                // Crop the cover right after yt-dlp saves it, before anything converts or embeds it.
+                // (A crop passed to yt-dlp's thumbnail converter is skipped when the cover is already JPEG.)
+                args += ["--exec", "before_dl:'\(script)' '\(ffmpegPath)' %(thumbnails.-1.filepath)q"]
             }
         }
         if on(Keys.parseArtistTitle) {
             args += ["--parse-metadata", "title:%(artist)s - %(title)s"]
         }
         if on(Keys.playlist) {
-            args += ["--yes-playlist", "-o", "pl_video:%(playlist_title,playlist)s/%(playlist_index)02d - \(template)"]
+            // Tracks from a playlist go in a folder named after it, numbered in playlist order.
+            // A single video has no playlist_title, so "." keeps it in the save folder itself.
+            // (The folder can't come from a field value: yt-dlp replaces "/" inside fields.)
+            args += [
+                "--yes-playlist",
+                "-o", "%(playlist_title|.)s/%(playlist_index&{:02d} - |)s\(template)",
+                // Fill album and track number from the playlist when the site doesn't provide them,
+                // so music players keep the playlist together and in order.
+                "--parse-metadata", "%(album,playlist_title|)s:%(album)s",
+                "--parse-metadata", "%(track_number,playlist_index|)s:%(track_number)s",
+            ]
         } else {
             args.append("--no-playlist")
         }
@@ -77,6 +89,8 @@ enum DownloadArguments {
 final class DownloadJob: ObservableObject, Identifiable {
     enum Status: Equatable {
         case queued, running, converting, finished, skipped, failed(String), cancelled
+        /// Some tracks of a playlist saved, some failed.
+        case partial(String)
     }
 
     let id = UUID()
@@ -96,9 +110,15 @@ final class DownloadJob: ObservableObject, Identifiable {
     var cancelRequested = false
     var skippedCount = 0
     var lastError: String?
+    var errorCount = 0
 
     init(url: String) {
         self.url = url
+    }
+
+    var isPartial: Bool {
+        if case .partial = status { return true }
+        return false
     }
 
     var isActive: Bool { status == .queued || status == .running || status == .converting }
@@ -210,11 +230,31 @@ final class DownloadQueue: ObservableObject {
                 job.status = .finished
                 job.detail = job.files.count > 1 ? "Saved \(job.files.count) files" : "Saved"
             }
+        } else if !job.files.isEmpty {
+            // yt-dlp keeps going after a failed playlist item but exits non-zero at the end.
+            job.progress = 1
+            let failed = max(job.errorCount, 1)
+            job.status = .partial("\(failed) couldn't be downloaded: \(Self.friendly(job.lastError, url: job.url) ?? "see the log.")")
+            job.detail = "Saved \(job.files.count) file\(job.files.count == 1 ? "" : "s")"
         } else {
-            let message = job.lastError ?? "yt-dlp stopped with code \(status). Open the log for details."
+            let message = Self.friendly(job.lastError, url: job.url)
+                ?? "yt-dlp stopped with code \(status). Open the log for details."
             job.status = .failed(message)
             job.detail = ""
         }
+    }
+
+    /// Turns yt-dlp's error text into something clearer for common cases.
+    private static func friendly(_ error: String?, url: String) -> String? {
+        guard let error else { return nil }
+        let host = URL(string: url)?.host?.lowercased() ?? ""
+        if host.hasSuffix("spotify.com") {
+            return "Spotify isn't supported. Its music is DRM-protected, so yt-dlp can't download it. Search for the song on YouTube, YouTube Music or SoundCloud and paste that link instead."
+        }
+        if error.contains("DRM") {
+            return "This is DRM-protected, so yt-dlp can't download it. (\(error))"
+        }
+        return error
     }
 
     private static let itemPattern = try! NSRegularExpression(pattern: #"Downloading (?:item|video) (\d+) of (\d+)"#)
@@ -257,6 +297,7 @@ final class DownloadQueue: ObservableObject {
             job.skippedCount += 1
         } else if line.hasPrefix("ERROR:") {
             job.lastError = String(line.dropFirst("ERROR:".count)).trimmingCharacters(in: .whitespaces)
+            job.errorCount += 1
         } else if let match = itemPattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                   let current = Range(match.range(at: 1), in: line), let total = Range(match.range(at: 2), in: line) {
             job.currentItem = "\(line[current]) of \(line[total])"

@@ -65,6 +65,37 @@ enum AppDefaults {
 
     static var archiveFile: URL { supportFolder.appendingPathComponent("archive.txt") }
 
+    private static let cropScript = """
+    #!/bin/sh
+    # Written by Music Downloader. Crops a cover image to a centered square, in place.
+    # Usage: crop-cover.sh <ffmpeg> <image>. Always exits 0 so a cover problem never fails a download.
+    FFMPEG="$1"
+    IMG="$2"
+    [ -f "$IMG" ] || exit 0
+    EXT="${IMG##*.}"
+    TMP="${IMG%.*}.square.$EXT"
+    QUALITY=""
+    case "$EXT" in jpg|jpeg|JPG|JPEG) QUALITY="-q:v 2" ;; esac
+    "$FFMPEG" -v error -y -i "$IMG" -vf "crop='min(iw,ih)':'min(iw,ih)'" $QUALITY "$TMP" && mv -f "$TMP" "$IMG"
+    rm -f "$TMP"
+    exit 0
+
+    """
+
+    /// Writes the cover-cropping helper and returns its path.
+    static func installCropScript() -> String? {
+        let url = supportFolder.appendingPathComponent("crop-cover.sh")
+        if (try? String(contentsOf: url, encoding: .utf8)) != cropScript {
+            do {
+                try cropScript.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                return nil
+            }
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url.path
+    }
+
     /// Removes work folders left behind if the app quit mid-download.
     static func cleanTempFolder() {
         try? FileManager.default.removeItem(at: supportFolder.appendingPathComponent("tmp"))

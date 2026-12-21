@@ -203,6 +203,11 @@ struct JobRow: View {
                     } else if !job.detail.isEmpty {
                         Text(job.detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
+                    if case .partial(let message) = job.status {
+                        Text(message).font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 }
                 Spacer()
                 buttons
@@ -228,16 +233,20 @@ struct JobRow: View {
         case .finished: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .skipped: Image(systemName: "forward.end.circle").foregroundStyle(.secondary)
         case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .partial: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         case .cancelled: Image(systemName: "minus.circle").foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var buttons: some View {
         HStack(spacing: 6) {
-            if job.status == .finished, let file = job.files.last {
+            if job.status == .finished || job.isPartial, let file = job.files.last {
                 Button("Show in Finder") { FileHelpers.reveal(file) }
             }
             if case .failed = job.status {
+                Button("Retry") { queue.retry(job) }
+            }
+            if job.isPartial {
                 Button("Retry") { queue.retry(job) }
             }
             if job.status == .cancelled {

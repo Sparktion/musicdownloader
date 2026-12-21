@@ -72,6 +72,10 @@ enum ProcessRunner {
             process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true)
         }
         process.standardInput = FileHandle.nullDevice
+        // Exit is reported through terminationHandler, not waitUntilExit: called from a Swift
+        // concurrency thread, waitUntilExit sometimes never returned for a program that had exited.
+        let exit = ExitWaiter()
+        process.terminationHandler = { exit.finish($0.terminationStatus) }
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -105,8 +109,7 @@ enum ProcessRunner {
             if !buffer.isEmpty {
                 await onLine(String(decoding: buffer, as: UTF8.self))
             }
-            process.waitUntilExit()
-            return process.terminationStatus
+            return await exit.wait()
         }.value
     }
 
@@ -117,5 +120,37 @@ enum ProcessRunner {
         let status = await run(executable, arguments, includeStderr: includeStderr,
                                extraEnvironment: extraEnvironment) { lines.append($0) }
         return (status, lines.joined(separator: "\n"))
+    }
+}
+
+/// Hands a process's exit status to whoever awaits it, whichever of the two happens first.
+private final class ExitWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: Int32?
+    private var continuation: CheckedContinuation<Int32, Never>?
+
+    func finish(_ value: Int32) {
+        lock.lock()
+        if let continuation {
+            self.continuation = nil
+            lock.unlock()
+            continuation.resume(returning: value)
+        } else {
+            status = value
+            lock.unlock()
+        }
+    }
+
+    func wait() async -> Int32 {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let status {
+                lock.unlock()
+                continuation.resume(returning: status)
+            } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
     }
 }

@@ -64,6 +64,11 @@ enum AppDefaults {
     }
 
     static var archiveFile: URL { supportFolder.appendingPathComponent("archive.txt") }
+
+    /// Removes work folders left behind if the app quit mid-download.
+    static func cleanTempFolder() {
+        try? FileManager.default.removeItem(at: supportFolder.appendingPathComponent("tmp"))
+    }
 }
 
 enum AudioFormat: String, CaseIterable, Identifiable {

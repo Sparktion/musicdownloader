@@ -21,6 +21,7 @@ struct MusicDownloaderApp: App {
 
     init() {
         AppDefaults.register()
+        AppDefaults.cleanTempFolder()
         let deps = Dependencies()
         _deps = StateObject(wrappedValue: deps)
         _queue = StateObject(wrappedValue: DownloadQueue(deps: deps))

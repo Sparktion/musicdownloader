@@ -7,7 +7,7 @@ enum DownloadArguments {
     static let titleTag = "[MDTITLE]"
     static let fileTag = "[MDFILE]"
 
-    static func build(url: String, ffmpegPath: String, defaults d: UserDefaults = .standard) -> [String] {
+    static func build(url: String, ffmpegPath: String, tempFolder: String, defaults d: UserDefaults = .standard) -> [String] {
         let format = AudioFormat(rawValue: d.string(forKey: Keys.audioFormat) ?? "") ?? .mp3
         let quality = d.string(forKey: Keys.audioQuality) ?? AudioQuality.best.rawValue
         let folder = d.string(forKey: Keys.saveFolder) ?? AppDefaults.defaultFolder
@@ -21,6 +21,8 @@ enum DownloadArguments {
             "--audio-format", format.rawValue,
             "--ffmpeg-location", ffmpegPath,
             "-P", folder,
+            // Work files go here; only finished files are moved into the save folder.
+            "-P", "temp:\(tempFolder)",
             "-o", template,
             "--no-mtime",
             "--newline",
@@ -137,6 +139,7 @@ final class DownloadQueue: ObservableObject {
     }
 
     func cancel(_ job: DownloadJob) {
+        defer { objectWillChange.send() }
         job.cancelRequested = true
         if job.status == .queued {
             job.status = .cancelled
@@ -181,7 +184,13 @@ final class DownloadQueue: ObservableObject {
 
         job.status = .running
         job.detail = "Starting…"
-        let args = DownloadArguments.build(url: job.url, ffmpegPath: ffmpeg)
+        let tempFolder = AppDefaults.supportFolder.appendingPathComponent("tmp/\(job.id.uuidString)").path
+        try? FileManager.default.createDirectory(atPath: tempFolder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(atPath: tempFolder)
+            objectWillChange.send()
+        }
+        let args = DownloadArguments.build(url: job.url, ffmpegPath: ffmpeg, tempFolder: tempFolder)
         job.appendLog("$ yt-dlp " + args.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
 
         let status = await ProcessRunner.run(ytdlp, args, onStart: { job.handle = $0 }) { line in
@@ -233,7 +242,7 @@ final class DownloadQueue: ObservableObject {
         if line.hasPrefix(DownloadArguments.postprocessTag) {
             let name = line.dropFirst(DownloadArguments.postprocessTag.count).trimmingCharacters(in: .whitespaces)
             job.status = .converting
-            job.detail = itemPrefix(job) + (name.isEmpty ? "Processing…" : "Processing (\(name))…")
+            job.detail = itemPrefix(job) + Self.describe(postprocessor: name)
         } else if line.hasPrefix(DownloadArguments.titleTag) {
             let title = line.dropFirst(DownloadArguments.titleTag.count).trimmingCharacters(in: .whitespaces)
             if job.title == nil { job.title = title }
@@ -241,9 +250,9 @@ final class DownloadQueue: ObservableObject {
         } else if line.hasPrefix(DownloadArguments.fileTag) {
             let path = line.dropFirst(DownloadArguments.fileTag.count).trimmingCharacters(in: .whitespaces)
             if !path.isEmpty { job.files.append(path) }
-        } else if line.hasPrefix("[ExtractAudio]") || line.hasPrefix("[EmbedThumbnail]") || line.hasPrefix("[Metadata]") {
+        } else if line.hasPrefix("[ExtractAudio]") && job.status != .converting {
             job.status = .converting
-            job.detail = itemPrefix(job) + "Converting and tagging…"
+            job.detail = itemPrefix(job) + "Converting audio…"
         } else if line.contains("has already been recorded in the archive") {
             job.skippedCount += 1
         } else if line.hasPrefix("ERROR:") {
@@ -253,6 +262,17 @@ final class DownloadQueue: ObservableObject {
             job.currentItem = "\(line[current]) of \(line[total])"
         } else if line.hasPrefix("[download] Downloading playlist:") {
             job.title = line.replacingOccurrences(of: "[download] Downloading playlist:", with: "").trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private static func describe(postprocessor name: String) -> String {
+        switch name {
+        case "ExtractAudio": "Converting audio…"
+        case "EmbedThumbnail", "ThumbnailsConvertor": "Adding cover art…"
+        case "FFmpegMetadata", "Metadata", "MetadataParser", "MetadataFromField": "Writing tags…"
+        case "SponsorBlock", "ModifyChapters": "Cutting non-music parts…"
+        case "FFmpegSplitChapters": "Splitting chapters…"
+        default: "Finishing…"
         }
     }
 

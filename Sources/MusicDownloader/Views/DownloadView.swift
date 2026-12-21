@@ -75,7 +75,7 @@ struct OptionsPanel: View {
     @AppStorage(Keys.audioQuality) private var quality = AudioQuality.best.rawValue
 
     private let columns = [
-        GridItem(.flexible(), alignment: .leading),
+        GridItem(.flexible(), spacing: 28, alignment: .leading),
         GridItem(.flexible(), alignment: .leading),
     ]
 
@@ -96,13 +96,10 @@ struct OptionsPanel: View {
                 }
                 Divider()
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                    Toggle("Extract audio (-x)", isOn: .constant(true))
-                        .disabled(true)
-                        .help("-x: always on. Music Downloader only saves audio.")
+                    SwitchRow(title: "Extract audio (-x)", isOn: .constant(true), enabled: false,
+                              help: "-x: always on. Music Downloader only saves audio.")
                     ForEach(DownloadOption.all) { OptionToggle(option: $0) }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
             }
             .padding(6)
         } label: {
@@ -124,9 +121,31 @@ struct OptionToggle: View {
     }
 
     var body: some View {
-        Toggle(option.title, isOn: $isOn)
-            .disabled(!requirementOn)
-            .help(option.help)
+        SwitchRow(title: option.title, isOn: $isOn, enabled: requirementOn, help: option.help)
+    }
+}
+
+/// Label on the left, switch on the right, so switches line up in each column.
+struct SwitchRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var enabled = true
+    var help = ""
+
+    var body: some View {
+        HStack {
+            Text(title).foregroundStyle(enabled ? .primary : .secondary)
+            Spacer(minLength: 8)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!enabled)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .help(help)
     }
 }
 

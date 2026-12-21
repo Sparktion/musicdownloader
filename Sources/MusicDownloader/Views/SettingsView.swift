@@ -126,7 +126,7 @@ struct AdvancedSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: 420)
+        .frame(height: 470)
         .confirmationDialog("Clear download history?", isPresented: $confirmClearArchive) {
             Button("Clear History", role: .destructive) {
                 try? FileManager.default.removeItem(at: AppDefaults.archiveFile)
